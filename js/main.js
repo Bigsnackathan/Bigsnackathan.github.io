@@ -71,7 +71,7 @@
   /* ---------- loading + title ---------- */
   const bar = $('loadbar'), title = $('title');
   let loaded = false;
-  new THREE.GLTFLoader().load('assets/guy.glb', gltf => {
+  new THREE.GLTFLoader().load('assets/guy.glb?v=0.1.1', gltf => {
     const model = gltf.scene;
     model.traverse(o => {
       if (!o.isMesh) return;
