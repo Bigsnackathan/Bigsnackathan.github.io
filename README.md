@@ -1,2 +1,27 @@
 # malform
-Brutalistick standalone
+
+A rigged, full-anatomy character with a procedural stumble, active ("euphoria") ragdoll and 3D blood.
+Ragdoll and blood systems are adapted from Blacktop Knuckles.
+
+## Controls
+
+| Action | Desktop | Phone |
+|---|---|---|
+| Hit him | click him | tap him |
+| Orbit / zoom | drag / scroll | drag / pinch |
+| Reset | R | RESET |
+| Slow motion | T | SLOW-MO |
+| X-ray (skin, muscles, skeleton, organs) | X | SKIN button |
+
+## Running it
+
+No build step. Serve the folder with any static server, e.g. `python3 -m http.server`, then open http://localhost:8000.
+It also runs as-is on GitHub Pages.
+
+## Layout
+
+- `js/body.js` balance controller, stumble, ragdoll, get-up, wounds
+- `js/blood.js` drops, splats, beads, pools
+- `js/main.js` scene, camera, input, x-ray layers
+- `assets/` the character (`guy.glb` is what the page loads; FBX and Blender source included)
+- `vendor/` three.js r128, GLTFLoader, cannon.js
