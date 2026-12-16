@@ -104,21 +104,23 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
   let heading = 0, step = null, balance = 1, crouch = 0, calmT = 0, lastFoot = 1;
   const jerk = { x: 0, z: 0, vx: 0, vz: 0, hx: 0, hz: 0, hvx: 0, hvz: 0, tw: 0, vtw: 0 };
   const armT = [new V3(), new V3()], armInit = [false, false];
-  let get = null, downT = 0, wait = 3, deadT = 0, stillT = 0, grab = null;
+  let downT = 0, wait = 3, deadT = 0, stillT = 0, grab = null;
   const gripT = [.45, .45];
 
   function reset() {
-    G.mode = 'idle'; G.health = 100; G.cons = 1; G.t = 0;
+    G.mode = 'idle'; G.health = 100; G.cons = 1; G.t = 0; G.mu = 1;
     for (const w of G.wounds) w.mesh.parent && w.mesh.parent.remove(w.mesh);
     G.wounds.length = 0;
     dropRag();
     for (const b of bones) { b.o.position.copy(b.p); b.o.quaternion.copy(b.q); }
     for (const p of ORDER) { p.D.identity(); p.jw.copy(p.j); p.weak = 0; }
-    com.set(0, 0, 0); vel.set(0, 0, 0); heading = 0; step = null; balance = 1; crouch = 0;
+    for (const t of 'LR') { P['ua' + t].D.copy(R0['ua' + t]); P['la' + t].D.copy(R0['la' + t]); }
+    P.pelvis.jw.y -= .006; fk();
+    com.set(0, 0, 0); vel.set(0, 0, 0); heading = 0; step = null; balance = 1; crouch = 0; rise = null; deadT = 0;
     feet[0].set(.0903, 0, -.022); feet[1].set(-.0903, 0, -.022);
-    armInit[0] = armInit[1] = false;
-    for (const k in jerk) jerk[k] = 0;
-    get = null; G.grip[0] = G.grip[1] = .45;
+    G.grip[0] = G.grip[1] = .45;
+    buildRag(null, 1 / 60);
+    for (const n of RAGN) TG[n] = { q: new Q4(), c: new V3() };
     blood.clear(); skinBlood.clear();
     G.update(0);
   }
@@ -127,9 +129,27 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
   const E = (x, y, z) => new Q4().setFromEuler(new THREE.Euler(x, y, z, 'XYZ'));
   const EY = (x, y, z) => new Q4().setFromEuler(new THREE.Euler(x, y, z, 'YXZ'));
 
-  /* ---------- upright ---------- */
-  function upright(dt) {
-    const stumbling = G.mode === 'stumble';
+  /* ---------- standing: procedural goals, physical body ----------
+     There is no animation. The body is always the physics ragdoll. Every frame this planner reads the real centre of mass
+     and its velocity, works out where the capture point is, places steps, leans, flails, reaches for wounds, and writes a
+     target pose. Muscles (Blacktop's drive: orientation pull + pin with gravity support) pull the real parts towards it.
+     The inverted-pendulum pull is applied as forces on the real body, so a shot or punch is a real impulse he has to
+     step out of, and if he can't, he goes over. */
+  const UPPER = ['pelvis', 'belly', 'chest', 'head', 'uaL', 'laL', 'uaR', 'laR'];
+  const accL = new V3(), footD = { L: new Q4(), R: new Q4() };
+  let rise = null, tiltT = 0;
+  let devT = 0;
+  function measure(dt) {
+    let m = 0; const cm = new V3(), cv = new V3();
+    for (const n of UPPER) { const b = P[n].b; m += b.mass; cm.x += b.position.x * b.mass; cm.z += b.position.z * b.mass; cv.x += b.velocity.x * b.mass; cv.z += b.velocity.z * b.mass; }
+    cm.divideScalar(m); cv.divideScalar(m); cm.y = 0; cv.y = 0;
+    const off = P.pelvis.b.position, T = TG.pelvis.c;
+    com.lerp(cm, 1 - Math.exp(-dt * 1.5)); vel.lerp(cv, 1 - Math.exp(-dt * 2));
+    // knocked too far off what the muscles are trying to do: balance is gone
+    devT = Math.hypot(off.x - T.x, off.y - T.y, off.z - T.z) > .3 ? devT + dt : 0;
+  }
+  function plan(dt) {
+    const stumbling = G.mode === 'stumble', rising = G.mode === 'getup';
     const H = .95, w0 = Math.sqrt(9.82 / H);
     const mid = feet[0].clone().add(feet[1]).multiplyScalar(.5);
     const cp = com.clone().addScaledVector(vel, 1 / w0);
@@ -140,23 +160,23 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
     const cop = A.clone().addScaledVector(ab, u);
     const off = want.clone().sub(cop), ol = off.length();
     cop.addScaledVector(off, ol > 1e-6 ? Math.min(ol, .075) / ol : 0);
-    vel.addScaledVector(com.clone().sub(cop), 9.82 / H * dt * (stumbling ? .55 : 1));
-    vel.multiplyScalar(Math.exp(-(stumbling ? 1.35 : 4) * dt));
-    if (stumbling) {
-      const wob = (1.15 - balance) * 1.5;
-      vel.x += Math.sin(G.t * 2.3 + 1) * wob * dt; vel.z += Math.cos(G.t * 1.7) * wob * dt;
+    if (!rising && dt > 0) {
+      // the balance model: an inverted pendulum over what the feet can push against
+      accL.copy(com).sub(cop).multiplyScalar(9.82 / H * (stumbling ? .55 : 1));
+      vel.addScaledVector(accL, dt);
+      vel.multiplyScalar(Math.exp(-(stumbling ? 1.35 : 4) * dt));
+      if (stumbling) { const wob = (1.15 - balance) * 1.5; vel.x += Math.sin(G.t * 2.3 + 1) * wob * dt; vel.z += Math.cos(G.t * 1.7) * wob * dt; }
+      com.addScaledVector(vel, dt);
+      const lim = ROOM - .35;
+      for (const ax of ['x', 'z']) if (Math.abs(com[ax]) > lim) { com[ax] = Math.sign(com[ax]) * lim; vel[ax] *= -.35; balance -= .15; }
     }
-    com.addScaledVector(vel, dt);
-    const lim = ROOM - .35;
-    for (const ax of ['x', 'z']) if (Math.abs(com[ax]) > lim) { com[ax] = Math.sign(com[ax]) * lim; vel[ax] *= -.35; balance -= .15; }
-
     if (step) {
       step.t += dt / step.dur;
       const s = Math.min(1, step.t), e = s * s * (3 - 2 * s);
       feet[step.i].lerpVectors(step.from, step.to, e);
       feet[step.i].y = Math.sin(s * Math.PI) * step.lift;
       if (s >= 1) { feet[step.i].y = 0; step = null; if (stumbling) sfx.step(); }
-    } else if (dt > 0) {
+    } else if (dt > 0 && !rising) {
       const err = cp.clone().sub(mid);
       if (err.length() > (stumbling ? .085 : .06)) {
         const lat = v(Math.cos(heading), 0, -Math.sin(heading));
@@ -174,39 +194,39 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
         if (stumbling) { balance -= .014 + .045 * hurt + Math.max(0, 55 - G.health) * .001; crouch += .012; }
       }
     }
-
     const speed = vel.length();
-    if (stumbling) {
-      balance -= dt * (.012 + Math.max(0, 70 - G.health) * .0022 + (1 - G.cons) * .08);
-      calmT = speed < .22 ? calmT + dt : 0;
-      if (calmT > 1.6 && balance > .25 && G.health > 45) G.mode = 'idle';
-      if (balance <= 0 || cp.distanceTo(mid) > 1.02) return fall();
-    } else {
-      balance = Math.min(1, balance + dt * .12);
-      // weak and bleeding: his legs go out from under him now and then
-      if (G.health < 55 && Math.random() < dt * (55 - G.health) * .006) { G.mode = 'stumble'; calmT = 0; vel.x += rnd(-.3, .3); vel.z += rnd(-.3, .3); }
-    }
-
-    for (const [p, vv, k, c] of [['x', 'vx', 70, 7], ['z', 'vz', 70, 7], ['hx', 'hvx', 110, 6], ['hz', 'hvz', 110, 6], ['tw', 'vtw', 55, 6]]) {
-      jerk[vv] += (-k * jerk[p] - c * jerk[vv]) * dt; jerk[p] += jerk[vv] * dt;
+    if (!rising) {
+      if (stumbling) {
+        balance -= dt * (.012 + Math.max(0, 70 - G.health) * .0022 + (1 - G.cons) * .08);
+        calmT = speed < .22 ? calmT + dt : 0;
+        if (calmT > 1.6 && balance > .25 && G.health > 45) G.mode = 'idle';
+      } else {
+        balance = Math.min(1, balance + dt * .12);
+        if (G.health < 55 && Math.random() < dt * (55 - G.health) * .006) { G.mode = 'stumble'; calmT = 0; }
+      }
+      // has he lost it? capture point out of reach, chest tipped over, knees gone, or just out of balance
+      const tilt = v(0, 1, 0).applyQuaternion(Qof(P.chest.b)).angleTo(UP); tiltT = tilt > 1.15 ? tiltT + dt : 0;
+      if (balance <= 0 || cp.distanceTo(mid) > 1.02 || devT > .25 || tiltT > .35 || tilt > 2.1 || P.pelvis.b.position.y < .45) { G.why = [balance.toFixed(2), cp.distanceTo(mid).toFixed(2), tilt.toFixed(2), P.pelvis.b.position.y.toFixed(2)].join(' '); fall(); return false; }
     }
     crouch = Math.max(0, crouch - dt * (stumbling ? .05 : .2));
     const hurtCrouch = Math.max(legHurt(0), legHurt(1)) * .05 + Math.max(0, 60 - G.health) * .0012;
-    const cr = Math.min(.22, crouch + hurtCrouch + (stumbling ? (1 - balance) * .11 : 0));
-
+    let cr = Math.min(.22, crouch + hurtCrouch + (stumbling ? (1 - balance) * .11 : 0)), lean = 0, upK = 1;
+    if (rising) {   // getting up: crouch over the feet with the hands on the floor, then stand
+      const sm = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+      upK = sm((rise.t - 1) / 1.6); cr = .42 * (1 - upK) + cr * upK; lean = 1.0 * (1 - upK);
+    }
     const fwd = v(Math.sin(heading), 0, Math.cos(heading)), lat = v(fwd.z, 0, -fwd.x);
     const breathe = Math.sin(G.t * (1.7 + (100 - G.health) * .02)) * .012;
-    const acc = com.clone().sub(cop);
-    const pitch = clamp(acc.dot(fwd) * 2.4 + vel.dot(fwd) * .16, -.75, .85) + (stumbling ? (1 - balance) * .3 : 0) + (100 - G.health) * .0025;
-    const roll = clamp(-acc.dot(lat) * 2.2 - vel.dot(lat) * .13, -.55, .55);
+    const pitch = clamp(accL.dot(fwd) * .25 + vel.dot(fwd) * .16, -.75, .85) + (stumbling ? (1 - balance) * .3 : 0) + (100 - G.health) * .0025 + lean;
+    const roll = clamp(-accL.dot(lat) * .22 - vel.dot(lat) * .13, -.55, .55);
     const Qy = new Q4().setFromAxisAngle(UP, heading);
     const sway = step ? Math.sin(Math.min(1, step.t) * Math.PI) * (step.i ? -.13 : .13) : 0;
     P.pelvis.D.copy(Qy).multiply(EY(pitch * .35, sway, roll * .4));
-    P.belly.D.copy(Qy).multiply(EY(pitch * .7 + jerk.x * .55, jerk.tw * .5 - sway * .5, roll * .75 + jerk.z * .55));
-    P.chest.D.copy(Qy).multiply(EY(pitch + jerk.x + breathe, jerk.tw - sway, roll + jerk.z));
-    P.head.D.copy(Qy).multiply(EY(pitch * .45 + jerk.hx + breathe + (1 - G.cons) * .4, jerk.tw * 1.3 + Math.sin(G.t * .6) * .15, roll * .3 + jerk.hz));
-
-    P.pelvis.jw.set(com.x, .862 - cr, com.z);
+    P.belly.D.copy(Qy).multiply(EY(pitch * .7, -sway * .5, roll * .75));
+    P.chest.D.copy(Qy).multiply(EY(pitch + breathe, -sway, roll));
+    P.head.D.copy(Qy).multiply(EY(pitch * .45 + breathe + (1 - G.cons) * .4 - lean * .6, Math.sin(G.t * .6) * .15, roll * .3));
+    const pb = P.pelvis.b.position;
+    P.pelvis.jw.set(rising ? mid.x * .5 + pb.x * .5 : com.x, .862 - cr, rising ? mid.z * .5 + pb.z * .5 : com.z);
     let drop = 0;
     for (let i = 0; i < 2; i++) {
       const leg = P['ul' + 'LR'[i]], hip = leg.j.clone().sub(P.pelvis.j).applyQuaternion(P.pelvis.D).add(P.pelvis.jw);
@@ -219,14 +239,15 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
       const t = 'LR'[i];
       ik(P['ul' + t], P['ll' + t], v(feet[i].x, feet[i].y + .082, feet[i].z), fwd, v(0, 0, 1));
       const lift = step && step.i === i ? Math.sin(Math.min(1, step.t) * Math.PI) : 0;
-      P['foot' + t].D.copy(Qy).multiply(E(lift * .35, 0, 0));
+      footD[t].copy(Qy).multiply(E(lift * .35, 0, 0));
     }
-    arms(dt, fwd, lat, stumbling, speed);
     fk();
-    apply();
+    arms(dt, fwd, lat, stumbling, speed, rising ? 1 - upK : 0);
+    fk();
+    return true;
   }
 
-  function arms(dt, fwd, lat, stumbling, speed) {
+  function arms(dt, fwd, lat, stumbling, speed, floor) {
     const flail = stumbling ? clamp((1 - balance) * .7 + speed * .75, 0, 1) : 0;
     const w = G.wounds[G.wounds.length - 1];
     for (let i = 0; i < 2; i++) {
@@ -234,24 +255,73 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
       const sh = ua.jw, out = lat.clone().multiplyScalar(s);
       const tg = sh.clone().addScaledVector(out, .07).add(v(0, -.385, 0)).addScaledVector(fwd, .05);
       gripT[i] = .45;
-      if (flail > 0) {
+      if (flail > 0) {   // windmilling for balance
         const ph = G.t * (6.5 + i) + i * 2.4;
         const f = sh.clone().addScaledVector(out, .3).add(v(0, -.04 + Math.sin(ph) * .2, 0)).addScaledVector(fwd, .06 + Math.cos(ph) * .19);
-        tg.lerp(f, flail);
-        gripT[i] = .45 - .3 * flail;
+        tg.lerp(f, flail); gripT[i] = .45 - .3 * flail;
       }
-      if (w && w.t < 25 && !w.part.endsWith(t) && (w.local.x >= 0 ? 0 : 1) === i && flail < .8) {
+      if (w && w.t < 25 && !w.part.endsWith(t) && (w.local.x >= 0 ? 0 : 1) === i && flail < .8) {   // hand to the wound
         const wp = woundWorld(w).addScaledVector(fwd, .03);
         tg.lerp(wp.addScaledVector(wp.clone().sub(sh).normalize(), -.06), .9 * (1 - flail));
         gripT[i] = .85;
       }
-      if (!armInit[i]) { armT[i].copy(tg); armInit[i] = true; }
-      armT[i].lerp(tg, 1 - Math.exp(-11 * dt));
-      ik(ua, la, armT[i], out.clone().multiplyScalar(.5).addScaledVector(fwd, -1).add(v(0, -.3, 0)), v(0, 0, -1));
+      if (floor > 0) { const f = sh.clone().addScaledVector(fwd, .28).addScaledVector(out, .1); f.y = .06; tg.lerp(f, floor); gripT[i] = .1; }
+      ik(ua, la, tg, out.clone().multiplyScalar(.5).addScaledVector(fwd, -1).add(v(0, -.3, 0)), v(0, 0, -1));
       P['hand' + t].D.copy(la.D);
       G.grip[i] += (gripT[i] - G.grip[i]) * Math.min(1, dt * 8);
     }
   }
+
+  // Blacktop's drive: each part is pulled towards its target orientation (ORI) and position (PIN, with gravity support),
+  // scaled by muscle strength and by how hurt that part is
+  const ORI = { pelvis: 1, belly: 1, chest: 1, head: .8, uaL: .65, laL: .55, uaR: .65, laR: .55, ulL: 1, llL: .9, ulR: 1, llR: .9 };
+  const PIN = { pelvis: 1, belly: .3, chest: .5, head: .15, uaL: .08, laL: .1, uaR: .08, laR: .1, ulL: .25, llL: .4, ulR: .25, llR: .4 };
+  const TG = {};
+  const QE2 = new Q4(), QC2 = new Q4();
+  function drive(dt) {
+    const kb = Math.min(1, dt * 18);
+    for (const n of RAGN) {
+      const p = P[n], b = p.b;
+      let w = G.mu * (1 - p.weak);
+      if (n[1] === 'l') w *= 1 - .55 * legHurt(n.endsWith('L') ? 0 : 1);
+      if (w <= 0) continue;
+      const T = TG[n], bq = b.quaternion;
+      QC2.set(bq.x, bq.y, bq.z, bq.w).invert(); QE2.copy(T.q).multiply(QC2);
+      if (QE2.w < 0) { QE2.x = -QE2.x; QE2.y = -QE2.y; QE2.z = -QE2.z; QE2.w = -QE2.w; }
+      const sn = Math.sqrt(QE2.x * QE2.x + QE2.y * QE2.y + QE2.z * QE2.z), ang = 2 * Math.atan2(sn, QE2.w);
+      let wx = 0, wy = 0, wz = 0;
+      if (sn > 1e-6) { const k = Math.min(ang * 16, 20) / sn; wx = QE2.x * k; wy = QE2.y * k; wz = QE2.z * k; }
+      const av = b.angularVelocity, ka = kb * w * ORI[n];
+      av.x += (wx - av.x) * ka; av.y += (wy - av.y) * ka; av.z += (wz - av.z) * ka;
+      const pin = PIN[n] * w;
+      if (pin > 0) {
+        const kl = Math.min(1, kb * pin * 2.2), vv = b.velocity, root = n[1] === 'l' ? (n[0] === 'u' ? .5 : 0) : 1;
+        vv.x += ((T.c.x - b.position.x) * 10 + vel.x * root - vv.x) * kl;
+        vv.y += ((T.c.y - b.position.y) * 10 - vv.y) * kl + 9.82 * dt * Math.min(1, pin * 1.3);
+        vv.z += ((T.c.z - b.position.z) * 10 + vel.z * root - vv.z) * kl;
+      }
+    }
+  }
+  // Blacktop's hit reaction (ragdoll-overhaul react): muscles give way locally, the blow carries through the chain
+  const GROUP = { pelvis: 'core', belly: 'core', chest: 'core', head: 'head', uaL: 'armL', laL: 'armL', uaR: 'armR', laR: 'armR', ulL: 'legL', llL: 'legL', ulR: 'legR', llR: 'legR' };
+  const CHAIN = {
+    head: [['head', 1.5], ['chest', .45]], chest: [['chest', .9], ['belly', .5], ['head', .45]], belly: [['belly', .9], ['chest', .5], ['pelvis', .35]], pelvis: [['pelvis', .8], ['belly', .4]],
+    uaL: [['uaL', 1.2], ['chest', .3]], laL: [['laL', 1.5], ['uaL', .5]], uaR: [['uaR', 1.2], ['chest', .3]], laR: [['laR', 1.5], ['uaR', .5]],
+    ulL: [['ulL', .9], ['pelvis', .25]], llL: [['llL', 1], ['ulL', .4]], ulR: [['ulR', .9], ['pelvis', .25]], llR: [['llR', 1], ['ulR', .4]]
+  };
+  function weaken(g, a) { for (const n of RAGN) if (GROUP[n] === g) P[n].weak = Math.max(P[n].weak, a); }
+  function react(k, dir, force) {
+    const len = Math.hypot(dir.x, dir.z) || 1, dx = dir.x / len, dz = dir.z / len, g = GROUP[k] || 'core';
+    weaken(g, .85 * force);
+    if (g === 'head') weaken('core', .3 * force);
+    if (g === 'core') { weaken('armL', .3 * force); weaken('armR', .3 * force); weaken('legL', .2 * force); weaken('legR', .2 * force); }
+    for (const [part, share] of CHAIN[k] || []) {
+      const b = P[part].b, s = share * force;
+      b.velocity.x += dx * 1.5 * s; b.velocity.z += dz * 1.5 * s;
+      b.angularVelocity.x += dz * 6 * s; b.angularVelocity.z -= dx * 6 * s;
+    }
+  }
+  const ragName = n => /^hand/.test(n) ? 'la' + n.slice(-1) : /^foot/.test(n) ? 'll' + n.slice(-1) : n;
 
   /* ---------- ragdoll: Blacktop Knuckles' ragdoll physics ----------
      Ported from Blacktop Knuckles: the 12-part round-limbed body, ConeTwist joints with its cone/twist angles,
@@ -365,18 +435,20 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
     }
     for (const n of ['laL', 'laR', 'llL', 'llR']) hinge4(n);
     // self-collision: only SELFC pairs, and pairs already touching when he went limp stay off until they part
-    ign.clear();
-    for (let i = 0; i < RAGN.length; i++) for (let j = i + 1; j < RAGN.length; j++)
-      if (SELFC[i * 16 + j] && selfOverlap(P[RAGN[i]].b, P[RAGN[j]].b, .004)) ign.add(i * 16 + j);
     const nb = world.broadphase.needBroadphaseCollision;
     world.broadphase.needBroadphaseCollision = function (a, b) {
       if (a.pi === undefined || b.pi === undefined) return nb.call(this, a, b);
-      if (!SELFC[a.pi * 16 + b.pi]) return false;
+      if (G.mode !== 'rag' || !SELFC[a.pi * 16 + b.pi]) return false;
       const key = a.pi < b.pi ? a.pi * 16 + b.pi : b.pi * 16 + a.pi;
       if (ign.has(key)) { if (selfOverlap(a, b, .012)) return false; ign.delete(key); }
       return nb.call(this, a, b);
     };
     rpo = null; spasm = 1;
+  }
+  function selfIgnInit() {
+    ign.clear();
+    for (let i = 0; i < RAGN.length; i++) for (let j = i + 1; j < RAGN.length; j++)
+      if (SELFC[i * 16 + j] && selfOverlap(P[RAGN[i]].b, P[RAGN[j]].b, .004)) ign.add(i * 16 + j);
   }
   function dropRag() { world = null; kin = null; grab = null; frx = null; for (const p of ORDER) p.b = null; }
 
@@ -396,14 +468,13 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
   const TOPP = { chest: 1.7, head: 1.9, belly: 1.2, uaL: 1.5, uaR: 1.5, laL: 1.4, laR: 1.4, pelvis: .3, llL: -.55, llR: -.55 };
   function fall(pw) {
     if (G.mode === 'rag') return;
-    const prev = {}, pdt = 1 / 60;
-    for (const n of RAGN) { const { c } = ragPose(n); prev[n] = c.addScaledVector(vel, -pdt * (.35 + clamp(c.y / 1.3, 0, 1.3))); }
-    buildRag(prev, pdt);
+    G.mode = 'rag'; rise = null; step = null;
+    selfIgnInit();
     // Blacktop's toRag: the top of the body is carried the way he was going
     const h = Math.hypot(vel.x, vel.z), dx = h > .01 ? vel.x / h : 0, dz = h > .01 ? vel.z / h : 0, k = pw === undefined ? .35 : pw;
     for (const n of RAGN) { const b = P[n].b, tp = (TOPP[n] || 0) * k; b.velocity.x += dx * tp; b.velocity.z += dz * tp; }
     frx = G.health > 0 && G.cons > .4 ? { t: 0, dur: rnd(.7, 1.05) } : null;
-    G.mode = 'rag'; downT = 0; stillT = 0; wait = rnd(2.8, 4.5);
+    downT = 0; stillT = 0; wait = rnd(2.8, 4.5);
     if (G.health > 0) sfx.grunt();
   }
 
@@ -590,27 +661,47 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
     for (const k of ['laL', 'laR', 'llL', 'llR']) { const b = P[k].b; runit(); b.velocity.x += RU.x * 1.6; b.velocity.y += RU.y * 1.6; b.velocity.z += RU.z * 1.6; }
   }
 
-  function ragdoll(dt) {
-    const alive = G.health > 0;
+  function physics(dt) {
+    const alive = G.health > 0, up = G.mode !== 'rag';
+    for (const p of ORDER) p.weak *= Math.exp(-dt * (p.n === 'head' ? 6.5 : 5));
     if (alive) G.cons = Math.min(1, G.cons + dt * .06); else deadT += dt;
-    let e = 0; for (const n of RAGN) e += P[n].b.velocity.lengthSquared() + P[n].b.angularVelocity.lengthSquared() * .01;
-    stillT = !alive && !grab && e < .004 && deadT > 4 ? stillT + dt : 0;
-    if (dt > 0 && stillT < 1) {
-      if (alive) {
-        if (frx) fallReflex(dt);
-        if (grab) { if (G.cons > .25) flail(dt); }
-        else if (G.cons > .3 && !frx) {
-          writhe(dt);
-          const w = G.wounds[G.wounds.length - 1];   // hold the wound
-          if (w && w.t < 30 && /^(chest|belly|pelvis|head)$/.test(w.part)) { const t = w.local.x >= 0 ? 'L' : 'R', o = {}; o['sh' + t] = .95; o['el' + t] = 2.1; o['ab' + t] = -.15; setRP(o); G.grip[t === 'L' ? 0 : 1] = 1; }
-        }
+    if (up) {
+      if (G.mode === 'getup') rise.t += dt;
+      measure(dt);
+      if (!plan(dt)) return physics2(dt);
+      for (const n of RAGN) { const r = ragPose(n); TG[n].q.copy(r.q); TG[n].c.copy(r.c); }
+      const want = G.mode === 'getup' ? Math.min(1, .3 + rise.t * .55) : clamp(G.health / 70, .45, 1) * clamp(G.cons * 1.4, .3, 1);
+      G.mu += (want - G.mu) * Math.min(1, dt * 3);
+      if (G.mode === 'getup') {
+        if (rise.t > 2.7 && P.pelvis.b.position.y > .7) { G.mode = 'stumble'; balance = clamp(G.health / 100, .35, .7); calmT = 0; rise = null; const pb = P.pelvis.b.position; com.set(pb.x, 0, pb.z); vel.set(0, 0, 0); devT = 0; }
+        else if (rise.t > 4.5) fall(0);
       }
-      ragMuscles(dt);
+    }
+    return physics2(dt);
+  }
+  function physics2(dt) {
+    const alive = G.health > 0, up = G.mode !== 'rag';
+    let e = 0; for (const n of RAGN) e += P[n].b.velocity.lengthSquared() + P[n].b.angularVelocity.lengthSquared() * .01;
+    stillT = !up && !alive && !grab && e < .004 && deadT > 4 ? stillT + dt : 0;
+    if (dt > 0 && stillT < 1) {
+      if (up) drive(dt);
+      else {
+        if (alive) {
+          if (frx) fallReflex(dt);
+          if (grab) { if (G.cons > .25) flail(dt); }
+          else if (G.cons > .3 && !frx) {
+            writhe(dt);
+            const w = G.wounds[G.wounds.length - 1];   // hold the wound
+            if (w && w.t < 30 && /^(chest|belly|pelvis|head)$/.test(w.part)) { const t = w.local.x >= 0 ? 'L' : 'R', o = {}; o['sh' + t] = .95; o['el' + t] = 2.1; o['ab' + t] = -.15; setRP(o); G.grip[t === 'L' ? 0 : 1] = 1; }
+          }
+        }
+        ragMuscles(dt);
+      }
       world.solver.iterations = 12 + (grab ? 4 : 0);
       world.step(1 / 80, dt, 3);
       jointFix();
-      realism(dt);
-      postRag(dt);
+      if (!up) { realism(dt); postRag(dt); }
+      else for (const n of RAGN) { const b = P[n].b, vv = b.velocity, sp = vv.length(); if (sp > 14) vv.scale(14 / sp, vv); if (b.position.y < .035) b.position.y = .035; }
     }
     for (const n of RAGN) {
       const p = P[n], b = p.b;
@@ -622,75 +713,28 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
     for (const t of 'LR') {
       const la = P['la' + t], h = P['hand' + t], ll = P['ll' + t], f = P['foot' + t];
       h.D.copy(la.D); h.jw.copy(h.j).sub(la.j).applyQuaternion(la.D).add(la.jw);
-      f.D.copy(ll.D); f.jw.copy(f.j).sub(ll.j).applyQuaternion(ll.D).add(ll.jw);
+      f.D.copy(up ? footD[t] : ll.D); f.jw.copy(f.j).sub(ll.j).applyQuaternion(ll.D).add(ll.jw);
     }
     apply();
-    if (!alive) return;
+    if (up || !alive) return;
     const moving = P.pelvis.b.velocity.length() > .8;
     downT = moving || grab ? Math.max(0, downT - dt) : downT + dt;
     if (downT > wait && G.health > 38 && G.cons > .6 && !grab) startGetup();
   }
 
-  /* ---------- getting back up: ragdoll pose -> crouch -> standing ---------- */
+  /* ---------- getting back up: muscles and support forces, no animation ---------- */
   function startGetup() {
-    const from = {}; for (const p of ORDER) from[p.n] = p.D.clone();
-    const b = P.pelvis.b, ch = P.chest.b;
+    const ch = P.chest.b, pb = P.pelvis.b;
     const f = v(0, 0, 1).applyQuaternion(Qof(ch)); f.y = 0;
     if (f.lengthSq() < .05) f.copy(v(0, 1, 0).applyQuaternion(Qof(ch))).setY(0).negate();
     heading = Math.atan2(f.x, f.z);
-    get = { t: 0, from, p0: P.pelvis.jw.clone() };
-    com.set(clamp(b.position.x, -ROOM + .5, ROOM - .5), 0, clamp(b.position.z, -ROOM + .5, ROOM - .5));
-    dropRag();
-    G.mode = 'getup';
+    const fw = v(Math.sin(heading), 0, Math.cos(heading)), lat = v(fw.z, 0, -fw.x), c = v(pb.position.x, 0, pb.position.z).addScaledVector(fw, .08);
+    feet[0].copy(c).addScaledVector(lat, .12); feet[1].copy(c).addScaledVector(lat, -.12);
+    com.copy(c).setY(0); vel.set(0, 0, 0);
+    step = null; rise = { t: 0 }; G.mode = 'getup'; G.mu = .3; frx = null;
+    for (const p of ORDER) p.weak = 0;
   }
-  function getup(dt) {
-    get.t += dt;
-    const sm = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
-    const a = sm(get.t / 1.1), up = sm((get.t - 1.1) / 1.5);
-    const fwd = v(Math.sin(heading), 0, Math.cos(heading)), lat = v(fwd.z, 0, -fwd.x);
-    feet[0].copy(com).addScaledVector(lat, .12); feet[1].copy(com).addScaledVector(lat, -.12);
-    feet[0].y = feet[1].y = 0;
-    const Qy = new Q4().setFromAxisAngle(UP, heading);
-    const lean = 1.15 * (1 - up);
-    const tgt = { pelvis: .35, belly: .8, chest: 1, head: .2 };
-    for (const n in tgt) {
-      qe.copy(Qy).multiply(new Q4().setFromAxisAngle(v(1, 0, 0), tgt[n] * lean));
-      P[n].D.copy(get.from[n]).slerp(qe, a);
-    }
-    tv.copy(com).addScaledVector(fwd, -.12 * (1 - up)); tv.y = .42 + .44 * up;
-    P.pelvis.jw.lerpVectors(get.p0, tv, a);
-    fk();
-    for (let i = 0; i < 2; i++) {
-      const t = 'LR'[i], ul = P['ul' + t], ll = P['ll' + t];
-      ik(ul, ll, v(feet[i].x, .082, feet[i].z), fwd, v(0, 0, 1));
-      qa.copy(ul.D); qb.copy(ll.D);
-      ul.D.copy(get.from['ul' + t]).slerp(qa, a); ll.D.copy(get.from['ll' + t]).slerp(qb, a);
-      P['foot' + t].D.copy(get.from['foot' + t]).slerp(Qy, a);
-      fk();
-    }
-    for (let i = 0; i < 2; i++) {
-      const t = 'LR'[i], s = i ? -1 : 1, ua = P['ua' + t], la = P['la' + t];
-      const tg = ua.jw.clone().addScaledVector(lat, s * .1).addScaledVector(fwd, .25 * (1 - up) + .05).add(v(0, -.38, 0));
-      tg.y = Math.max(.08, tg.y);
-      ik(ua, la, tg, lat.clone().multiplyScalar(s * .5).addScaledVector(fwd, -1), v(0, 0, -1));
-      qa.copy(ua.D); qb.copy(la.D);
-      ua.D.copy(get.from['ua' + t]).slerp(qa, a); la.D.copy(get.from['la' + t]).slerp(qb, a);
-      P['hand' + t].D.copy(get.from['hand' + t]).slerp(la.D, a);
-      armT[i].copy(tg);
-      G.grip[i] += (.3 - G.grip[i]) * Math.min(1, dt * 5);
-    }
-    fk();
-    apply();
-    if (get.t > 2.6) {
-      G.mode = 'stumble'; balance = clamp(G.health / 100, .35, .7); vel.set(0, 0, 0);
-      step = null; crouch = 0; calmT = 0; get = null;
-    }
-  }
-  function toRagNow() {
-    if (G.mode === 'rag') return;
-    if (G.mode === 'getup') get = null;
-    fall();
-  }
+  function toRagNow() { fall(); }
 
   /* ---------- wounds ---------- */
   const holeMat = new THREE.MeshStandardMaterial({ color: 0x1a0002, roughness: .35, emissive: 0x0a0000 });
@@ -752,28 +796,18 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
       }
       sfx.punch();
     }
-    const push = dir.clone().setY(0).normalize(), power = kind === 'punch' ? 1.9 : 1;
-    if (wasUp && G.health > 0) {
+    const push = dir.clone().setY(0).normalize(), power = kind === 'punch' ? 1.9 : 1, rn = ragName(p.n), b = P[rn].b;
+    const imp = dir.clone().multiplyScalar(P[rn].m * (kind === 'punch' ? 1.6 : .8) * (G.mode === 'rag' ? 2.4 : 1));
+    b.applyImpulse(new CANNON.Vec3(imp.x, imp.y, imp.z), new CANNON.Vec3(point.x - b.position.x, point.y - b.position.y, point.z - b.position.z));
+    react(rn, push, clamp(power * (p.n === 'head' ? .7 : .38), .2, 1));
+    if (G.mode === 'idle' || G.mode === 'stumble') {
       if (G.mode === 'idle') { G.mode = 'stumble'; balance = Math.min(balance, .95); calmT = 0; }
-      const f = ({ head: .7, chest: .62, belly: .55, pelvis: .55 }[p.n] || .36) * power;
-      vel.addScaledVector(push, f);
+      vel.addScaledVector(push, ({ head: .7, chest: .62, belly: .55, pelvis: .55 }[p.n] || .36) * power);
       balance -= ({ head: .48, chest: .14, belly: .11, pelvis: .14 }[p.n] || .05) * power;
       if (/^(ul|ll|foot)/.test(p.n)) { balance -= .14; crouch += .09; }
-      const fwd = v(Math.sin(heading), 0, Math.cos(heading)), lat = v(fwd.z, 0, -fwd.x);
-      jerk.vx += push.dot(fwd) * 5.5 * power; jerk.vz -= push.dot(lat) * 5 * power;
-      const local = point.clone().sub(partCenter(p));
-      jerk.vtw += (local.dot(lat) > 0 ? -1 : 1) * Math.sign(push.dot(fwd) || 1) * 4 * power;
-      if (p.n === 'head') { jerk.hvx += push.dot(fwd) * 16 * power; jerk.hvz -= push.dot(lat) * 14 * power; }
-      if (G.cons < .25) toRagNow();   // knocked out on his feet
-    } else {
-      if (G.mode === 'getup') toRagNow();
-      downT = 0;
-      const b = bodyOf(p);
-      if (b) {
-        const imp = dir.clone().multiplyScalar(p.m * (kind === 'punch' ? 5 : 2.6));
-        b.applyImpulse(new CANNON.Vec3(imp.x, imp.y, imp.z), new CANNON.Vec3(point.x - b.position.x, point.y - b.position.y, point.z - b.position.z));
-      }
-    }
+      if (G.cons < .25) fall();   // knocked out on his feet
+    } else if (G.mode === 'getup') { fall(0); }
+    else downT = 0;
     return p.n;
   }
 
@@ -844,9 +878,9 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
 
   G.update = dt => {
     G.t += dt;
-    if (G.mode === 'idle' || G.mode === 'stumble') { upright(dt); if (G.health <= 0) toRagNow(); }
-    else if (G.mode === 'getup') { getup(dt); if (G.health <= 0 || G.cons < .3) toRagNow(); }
-    else { steerGrab(dt); ragdoll(dt); }
+    if (G.mode !== 'rag' && (G.health <= 0 || G.cons < .25)) fall(G.health <= 0 ? .25 : .1);
+    steerGrab(dt);
+    physics(dt);
     bleed(dt);
   };
   G.hit = hit; G.reset = reset; G.grab = grabAt; G.moveGrab = moveGrab; G.release = release;

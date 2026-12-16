@@ -1,7 +1,7 @@
 # malform
 
 A rigged, full-anatomy character with a procedural stumble, active ("euphoria") ragdoll and 3D blood.
-Ragdoll physics are ported from Blacktop Knuckles; blood is adapted from it.
+No canned animation: the body is a physical active ragdoll at all times. A balance model sets the goals (capture-point stepping, leaning, flailing, reaching for wounds, getting up) and Blacktop Knuckles' muscles and ragdoll physics carry them out. Blood is adapted from Blacktop Knuckles.
 
 ## Controls
 
