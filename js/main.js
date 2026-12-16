@@ -26,7 +26,6 @@
   scene.add(sun);
   const rim = new THREE.DirectionalLight(0xb8c6ff, .35); rim.position.set(-4, 3, -5); scene.add(rim);
 
-  // concrete room
   function concrete(base, lines) {
     const c = document.createElement('canvas'); c.width = c.height = 512;
     const g = c.getContext('2d');
@@ -35,7 +34,7 @@
       g.fillStyle = `rgba(${Math.random() < .5 ? '0,0,0' : '255,255,255'},${Math.random() * .07})`;
       const s = 1 + Math.random() * 3; g.fillRect(Math.random() * 512, Math.random() * 512, s, s);
     }
-    for (let i = 0; i < 6; i++) {   // stains
+    for (let i = 0; i < 6; i++) {
       const x = Math.random() * 512, y = Math.random() * 512, r = 30 + Math.random() * 90, gr = g.createRadialGradient(x, y, 0, x, y, r);
       gr.addColorStop(0, 'rgba(0,0,0,.06)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
     }
@@ -44,79 +43,97 @@
     t.wrapS = t.wrapT = THREE.RepeatWrapping; t.encoding = THREE.sRGBEncoding; t.anisotropy = 4;
     return t;
   }
-  const ft = concrete('#8b8a86', '#64635f'); ft.repeat.set(5, 5);
+  const ft = concrete('#8b8a86', '#64635f'); ft.repeat.set(4, 4);
   const floorM = new THREE.Mesh(new THREE.PlaneGeometry(ROOM * 2, ROOM * 2), new THREE.MeshStandardMaterial({ map: ft, roughness: .93 }));
   floorM.rotation.x = -Math.PI / 2; floorM.receiveShadow = true; scene.add(floorM);
-  const wt = concrete('#6f6e6b', '#4e4d4a'); wt.repeat.set(5, 2);
-  for (let i = 0; i < 4; i++) {   // one-sided, so the wall nearest the camera never blocks the view
+  const wt = concrete('#6f6e6b', '#4e4d4a'); wt.repeat.set(4, 2);
+  for (let i = 0; i < 4; i++) {
     const w = new THREE.Mesh(new THREE.PlaneGeometry(ROOM * 2, 4), new THREE.MeshStandardMaterial({ map: wt, roughness: .96 }));
     const a = i * Math.PI / 2;
     w.position.set(-Math.sin(a) * ROOM, 2, -Math.cos(a) * ROOM); w.rotation.y = a; w.receiveShadow = true; scene.add(w);
   }
 
   const sfx = makeAudio();
-  const blood = makeBlood(renderer, scene, ROOM, sfx);
-  let guy = null, skin = null, skinBlood = null, layer = 0, tool = 'shoot', timeScale = 1, slow = false;
+  const PH = makePhysics(scene, ROOM);
+  const blood = makeBlood(renderer, scene, ROOM, sfx, PH.groundY);
+  let gltfScene = null, guys = [], sel = null, layer = 0, tool = 'shoot', timeScale = 1, slow = false;
   const layers = [
     ['X-RAY', n => /^(Skin|Eye)/.test(n)],
     ['MUSCLE', n => /^(Anatomy_Muscles|Eye_)/.test(n)],
     ['BONES', n => /^(Anatomy_Skeleton|Anatomy_Teeth|Eye_)/.test(n)],
     ['ORGANS', n => /^(Organ|Circ|Eye_)/.test(n)],
   ];
-  const meshes = [];
   function showLayer() {
-    for (const m of meshes) m.obj.visible = layers[layer][1](m.name);
+    for (const g of guys) for (const m of g.meshes) m.obj.visible = layers[layer][1](m.name);
     $('xray').textContent = layers[layer][0];
     $('xray').classList.toggle('on', layer > 0);
   }
 
-  /* ---------- loading + title ---------- */
-  const bar = $('loadbar'), title = $('title');
-  let loaded = false;
-  new THREE.GLTFLoader().load('assets/guy.glb?v=0.2.0', gltf => {
-    const model = gltf.scene;
+  /* ---------- characters ---------- */
+  const SPAWN = [{ x: 0, z: .2, h: 0 }, { x: -1.5, z: 1.4, h: .5 }, { x: 1.6, z: .9, h: -.5 }, { x: .2, z: -1.6, h: 3.1 }, { x: -1.8, z: -1.2, h: 1.6 }];
+  function makeOne(i) {
+    const model = THREE.SkeletonUtils.clone(gltfScene), meshes = [];
+    let skin = null;
     model.traverse(o => {
       if (!o.isMesh) return;
       o.frustumCulled = false; o.castShadow = true;
       let n = o.name;
       if (o.parent && /^(Eye_|Eye[LR])/.test(o.parent.name) && !o.parent.isBone) n = o.parent.name;
       meshes.push({ obj: o, name: n });
-      if (o.name === 'Skin') skin = o;
+      if (/^Skin/.test(o.name)) skin = o;
     });
-    scene.add(model);
+    // each character keeps its own blood on its own skin
+    skin.geometry = skin.geometry.clone(); skin.material = skin.material.clone();
     skin.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e3); skin.geometry.boundingBox = null;
     skin.material.envMap = blood.ENV; skin.material.envMapIntensity = .35;
-    skinBlood = makeSkinBlood(skin, blood);
-    guy = makeGuy(model, scene, blood, skinBlood, sfx, ROOM);
-    showLayer();
+    scene.add(model);
+    const sb = makeSkinBlood(skin, blood);
+    const g = makeGuy(model, scene, blood, sb, sfx, ROOM, PH, SPAWN[i % SPAWN.length]);
+    Object.assign(g, { skin, meshes, skinBlood: sb, idx: i });
+    skin.userData.guy = g;
+    return g;
+  }
+  function spawn(n) {
+    for (const g of guys) { g.dispose(); scene.remove(g.model); }
+    guys = []; for (let i = 0; i < n; i++) guys.push(makeOne(i));
+    sel = guys[0]; blood.clear(); showLayer();
+    window.__malform.guys = guys; window.__malform.guy = sel;
+  }
+
+  /* ---------- loading + title ---------- */
+  const bar = $('loadbar'), title = $('title');
+  let loaded = false;
+  new THREE.GLTFLoader().load('assets/guy.glb?v=0.3.1', gltf => {
+    gltfScene = gltf.scene;
+    spawn(CFG.count);
     loaded = true;
     bar.style.width = '100%';
     $('start').textContent = matchMedia('(pointer: coarse)').matches ? 'TAP TO START' : 'CLICK TO START';
     title.classList.add('ready');
-    Object.assign(window.__malform, { guy, meshes, skinBlood, ready: true });
+    window.__malform.ready = true;
     if (TEST) title.remove();
   }, x => { if (x.total) bar.style.width = (x.loaded / x.total * 92).toFixed(0) + '%'; },
   e => { $('start').textContent = location.protocol === 'file:' ? 'Run this through GitHub Pages or a local server (see README).' : 'Could not load the model: ' + e.message; });
-  if (matchMedia('(pointer: coarse)').matches) document.querySelector('.keys').textContent = 'drag to look · pinch to zoom · tap him';
+  if (matchMedia('(pointer: coarse)').matches) document.querySelector('.keys').textContent = 'drag to look · pinch to zoom · tap them';
   title.addEventListener('pointerdown', () => { if (!loaded) return; sfx.init(); title.classList.add('gone'); setTimeout(() => title.remove(), 600); });
 
   /* ---------- camera ---------- */
-  let yaw = .45, pitch = .2, dist = innerWidth < innerHeight ? 4.4 : 3.3;
-  const focus = new THREE.Vector3(0, .95, 0), shake = new THREE.Vector3();
-  let shakeK = 0;
+  let yaw = .3, pitch = .28, dist = innerWidth < innerHeight ? 5.2 : 4.2;
+  const focus = new THREE.Vector3(0, .9, 0), shake = new THREE.Vector3(), tmp = new THREE.Vector3();
+  let shakeK = 0, follow = false;
 
   /* ---------- input ---------- */
   const el = renderer.domElement, ray = new THREE.Raycaster();
   const ptrs = new Map();
-  let moved = 0, pinch = 0, multi = false, dragging = false;
-  const grabPlane = new THREE.Plane(), tmp = new THREE.Vector3();
+  let moved = 0, pinch = 0, multi = false, dragging = null;
+  const grabPlane = new THREE.Plane();
   function pick(x, y) {
-    if (!guy) return [];
     ray.setFromCamera({ x: x / innerWidth * 2 - 1, y: -y / innerHeight * 2 + 1 }, camera);
     scene.updateMatrixWorld();
-    const vis = skin.visible; skin.visible = true;
-    const h = ray.intersectObject(skin, false);
-    skin.visible = vis;
+    const skins = guys.map(g => g.skin), vis = skins.map(s => s.visible);
+    skins.forEach(s => s.visible = true);
+    const h = ray.intersectObjects(skins, false);
+    skins.forEach((s, i) => s.visible = vis[i]);
     return h;
   }
   el.addEventListener('pointerdown', e => {
@@ -125,15 +142,15 @@
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.size === 1) {
       moved = 0; multi = false;
-      if (tool === 'drag' && guy) {
+      if (tool === 'drag') {
         const h = pick(e.clientX, e.clientY)[0];
         if (h) {
-          guy.grab(h.point);
-          dragging = true;
+          dragging = h.object.userData.guy; sel = dragging; follow = true;
+          dragging.grab(h.point);
           grabPlane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(tmp).negate(), h.point);
         }
       }
-    } else { multi = true; pinch = 0; if (dragging) { guy.release(); dragging = false; } }
+    } else { multi = true; pinch = 0; if (dragging) { dragging.release(); dragging = null; } }
   });
   el.addEventListener('pointermove', e => {
     const p = ptrs.get(e.pointerId); if (!p) return;
@@ -141,7 +158,7 @@
     p.x = e.clientX; p.y = e.clientY;
     if (dragging) {
       ray.setFromCamera({ x: e.clientX / innerWidth * 2 - 1, y: -e.clientY / innerHeight * 2 + 1 }, camera);
-      if (ray.ray.intersectPlane(grabPlane, tmp)) guy.moveGrab(tmp.clone());
+      if (ray.ray.intersectPlane(grabPlane, tmp)) dragging.moveGrab(tmp.clone());
       return;
     }
     if (ptrs.size === 1) {
@@ -155,7 +172,7 @@
   });
   const up = e => {
     if (!ptrs.delete(e.pointerId)) return;
-    if (dragging) { guy.release(); dragging = false; return; }
+    if (dragging) { dragging.release(); dragging = null; return; }
     if (e.type === 'pointerup' && !ptrs.size && !multi && moved <= 7) act(e.clientX, e.clientY);
   };
   el.addEventListener('pointerup', up);
@@ -167,21 +184,22 @@
     document.body.appendChild(m); setTimeout(() => m.remove(), 400);
   }
   function act(x, y) {
-    if (!guy || tool === 'drag') return null;
+    if (!guys.length || tool === 'drag') return null;
     const hits = pick(x, y), h = hits[0];
     if (tool === 'shoot') {
       sfx.shot(); shakeK = .035;
       $('flash').classList.remove('go'); void $('flash').offsetWidth; $('flash').classList.add('go');
     }
     if (!h) { marker(x, y, 'miss'); return null; }
+    const g = h.object.userData.guy; sel = g; follow = true;
     const dir = ray.ray.direction.clone();
     const o = { kind: tool === 'punch' ? 'punch' : 'shot', vert: h.face.a };
     if (tool === 'shoot') {
-      const ex = hits.find(k => k.distance > h.distance + .03);
+      const ex = hits.find(k => k.object === h.object && k.distance > h.distance + .03);
       if (ex) { o.exit = ex.point; o.exitVert = ex.face.a; }
     } else shakeK = .02;
     marker(x, y, 'hit');
-    return guy.hit(h.point, dir.clone().negate(), dir, o);
+    return g.hit(h.point, dir.clone().negate(), dir, o);
   }
 
   /* ---------- HUD ---------- */
@@ -191,36 +209,130 @@
     el.dataset.tool = t;
   }
   for (const b of document.querySelectorAll('[data-tool]')) b.onclick = () => setTool(b.dataset.tool);
-  const reset = () => guy && guy.reset();
+  const reset = () => { for (const g of guys) g.reset(); blood.clear(); };
   const toggleSlow = () => { slow = !slow; $('slow').classList.toggle('on', slow); };
   const nextLayer = () => { layer = (layer + 1) % layers.length; showLayer(); };
   const mute = () => { sfx.init(); $('mute').classList.toggle('on', sfx.toggle()); };
-  $('reset').onclick = reset; $('slow').onclick = toggleSlow; $('xray').onclick = nextLayer; $('mute').onclick = mute;
+  const togglePanel = () => { $('panel').classList.toggle('open'); $('tune').classList.toggle('on', $('panel').classList.contains('open')); };
+  $('reset').onclick = reset; $('slow').onclick = toggleSlow; $('xray').onclick = nextLayer; $('mute').onclick = mute; $('tune').onclick = togglePanel;
   addEventListener('keydown', e => {
-    if (e.repeat) return;
+    if (e.repeat || e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
     if (k === 'r') reset(); else if (k === 't') toggleSlow(); else if (k === 'x') nextLayer(); else if (k === 'm') mute();
     else if (k === '1') setTool('shoot'); else if (k === '2') setTool('punch'); else if (k === '3') setTool('drag');
+    else if (k === '`' || k === 'f') togglePanel(); else if (k === 'g') { dbgOn = !dbgOn; $('dbgOn').checked = dbgOn; }
   });
   addEventListener('resize', () => {
-    camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
+    camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); sizeDbg();
   });
   setTool('shoot');
+
+  /* ---------- settings panel ---------- */
+  const SL = [
+    ['strength', 'Muscle strength', 0, 2, .05], ['stiffness', 'Joint stiffness', .2, 2, .05], ['damping', 'Damping', .2, 3, .05],
+    ['torque', 'Torque limit', .2, 3, .05], ['balance', 'Balance strength', .2, 2, .05], ['recovery', 'Recovery speed', .2, 3, .05],
+    ['fatigue', 'Fatigue rate', 0, 4, .1], ['friction', 'Floor friction', .1, 1.5, .05], ['angDamp', 'Angular damping', 0, .9, .02],
+    ['linDamp', 'Linear damping', 0, .5, .01], ['hz', 'Physics Hz', 50, 144, 1], ['substeps', 'Max substeps', 1, 8, 1],
+    ['iterations', 'Solver iterations', 4, 30, 1], ['quality', 'Sim quality', 0, 1, .05], ['count', 'Characters', 1, 5, 1],
+  ];
+  const DEF = Object.assign({}, CFG);
+  const form = $('sliders');
+  for (const [k, label, lo, hi, st] of SL) {
+    const row = document.createElement('label');
+    row.innerHTML = `<span>${label}</span><input type="range" min="${lo}" max="${hi}" step="${st}" value="${CFG[k]}"><b>${CFG[k]}</b>`;
+    const inp = row.querySelector('input'), out = row.querySelector('b');
+    inp.oninput = () => {
+      CFG[k] = +inp.value; out.textContent = CFG[k];
+      if (k === 'angDamp' || k === 'linDamp') for (const g of guys) for (const n in g.P) { const b = g.P[n].b; if (b) { b.angularDamping = CFG.angDamp; b.linearDamping = CFG.linDamp; } }
+    };
+    if (k === 'count') inp.onchange = () => spawn(CFG.count);
+    form.appendChild(row);
+  }
+  $('defaults').onclick = () => { Object.assign(CFG, DEF); for (const [i, r] of [...form.children].entries()) { const k = SL[i][0]; r.querySelector('input').value = CFG[k]; r.querySelector('b').textContent = CFG[k]; } spawn(CFG.count); };
+  let dbgOn = false;
+  $('dbgOn').onchange = e => { dbgOn = e.target.checked; };
+
+  /* ---------- debug overlay ---------- */
+  const dbg = $('dbg'), dc = dbg.getContext('2d');
+  function sizeDbg() { const r = Math.min(devicePixelRatio, 2); dbg.width = innerWidth * r; dbg.height = innerHeight * r; dc.setTransform(r, 0, 0, r, 0, 0); }
+  sizeDbg();
+  const pv = new THREE.Vector3();
+  const scr = p => { pv.copy(p).project(camera); return [(pv.x + 1) / 2 * innerWidth, (1 - pv.y) / 2 * innerHeight, pv.z < 1]; };
+  const col = w => `hsl(${Math.round(120 * Math.max(0, Math.min(1, w)))},85%,55%)`;
+  let fps = 60, frameMs = 0;
+  function drawDebug() {
+    dc.clearRect(0, 0, innerWidth, innerHeight);
+    if (!dbgOn) { $('dbgText').textContent = ''; return; }
+    for (const g of guys) {
+      const d = g.debug(), P = g.P;
+      // skeleton coloured by muscle strength
+      dc.lineWidth = 2.5;
+      for (const n in P) {
+        const p = P[n]; if (!p.par) continue;
+        const [x0, y0, v0] = scr(P[p.par].jw), [x1, y1, v1] = scr(p.jw);
+        if (!v0 || !v1) continue;
+        dc.strokeStyle = col(d.strength(n in d.TG ? n : p.par));
+        dc.beginPath(); dc.moveTo(x0, y0); dc.lineTo(x1, y1); dc.stroke();
+        dc.fillStyle = '#fff'; dc.fillRect(x1 - 2, y1 - 2, 4, 4);
+      }
+      // muscle targets while standing
+      if (d.mode !== 'rag') { dc.fillStyle = 'rgba(80,200,255,.8)'; for (const n of d.RAGN) { const [x, y] = scr(d.TG[n].c); dc.fillRect(x - 1.5, y - 1.5, 3, 3); } }
+      // support polygon, centre of mass, capture point
+      if (d.mode !== 'rag') {
+        const gy = Math.min(d.feet[0].y, d.feet[1].y) + .02;
+        const f0 = scr(tmp.copy(d.feet[0]).setY(d.feet[0].y + .02)), f1 = scr(tmp.copy(d.feet[1]).setY(d.feet[1].y + .02));
+        dc.strokeStyle = 'rgba(255,255,255,.8)'; dc.lineWidth = 1.5; dc.beginPath(); dc.moveTo(f0[0], f0[1]); dc.lineTo(f1[0], f1[1]); dc.stroke();
+        const c = scr(tmp.set(d.com.x, gy, d.com.z)); dc.fillStyle = '#ff3bd4'; dc.beginPath(); dc.arc(c[0], c[1], 5, 0, 7); dc.fill();
+        const cp = scr(tmp.set(d.com.x + d.vel.x * .32, gy, d.com.z + d.vel.z * .32)); dc.strokeStyle = '#ffd23b'; dc.beginPath(); dc.arc(cp[0], cp[1], 7, 0, 7); dc.stroke();
+        if (d.brace) { const b = scr(d.brace.p); dc.strokeStyle = '#3bff8a'; dc.strokeRect(b[0] - 6, b[1] - 6, 12, 12); }
+      }
+      // velocity of the pelvis
+      const pb = P.pelvis.b; if (pb) { const a = scr(pb.position), b = scr(tmp.set(pb.position.x + pb.velocity.x * .25, pb.position.y + pb.velocity.y * .25, pb.position.z + pb.velocity.z * .25)); dc.strokeStyle = '#ff8a3b'; dc.lineWidth = 2; dc.beginPath(); dc.moveTo(a[0], a[1]); dc.lineTo(b[0], b[1]); dc.stroke(); }
+    }
+    // contacts touching characters
+    dc.fillStyle = '#ff3b3b'; let nc = 0;
+    for (const c of PH.world.contacts) {
+      const bi = c.bi, bj = c.bj; if (!bi.owner && !bj.owner) continue; nc++;
+      const [x, y] = scr(tmp.set(bi.position.x + c.ri.x, bi.position.y + c.ri.y, bi.position.z + c.ri.z)); dc.fillRect(x - 2, y - 2, 4, 4);
+    }
+    // readout for the selected character
+    if (!sel) return;
+    const d = sel.debug(), P = sel.P;
+    let maxW = 0; for (const n of d.RAGN) maxW = Math.max(maxW, P[n].b.angularVelocity.length());
+    const rows = [
+      `FPS ${fps.toFixed(0)}  frame ${frameMs.toFixed(1)}ms  physics ${PH.stats.ms.toFixed(1)}ms  bodies ${PH.world.bodies.length}  contacts ${PH.stats.contacts} (${nc} on bodies)`,
+      `#${sel.idx + 1}  ${sel.label()}  mode ${d.mode}${d.lying ? '  lying ' + d.lying : ''}${d.sleeping ? '  SLEEP' : ''}`,
+      `health ${sel.health.toFixed(0)}  conscious ${(sel.cons * 100).toFixed(0)}%  muscle ${(sel.mu * 100).toFixed(0)}%  fatigue ${(sel.fat * 100).toFixed(0)}%  balance ${(d.balance * 100).toFixed(0)}%  off-target ${d.devT.toFixed(2)}s`,
+      `pelvis v ${P.pelvis.b.velocity.length().toFixed(2)} m/s  max spin ${maxW.toFixed(1)} rad/s  limp ${Object.keys(sel.limp).join(',') || '-'}`,
+      'joint       strength  angle',
+    ];
+    const Q = new THREE.Quaternion(), Q2 = new THREE.Quaternion();
+    for (const n of d.RAGN) {
+      const p = P[n], par = p.par && P[p.par] && P[p.par].b;
+      let ang = 0;
+      if (par) { Q.set(par.quaternion.x, par.quaternion.y, par.quaternion.z, par.quaternion.w).invert(); Q2.set(p.b.quaternion.x, p.b.quaternion.y, p.b.quaternion.z, p.b.quaternion.w).premultiply(Q); ang = 2 * Math.acos(Math.min(1, Math.abs(Q2.w))) * 57.3; }
+      const w = d.strength(n);
+      rows.push(`${n.padEnd(10)} ${'█'.repeat(Math.round(Math.max(0, w) * 8)).padEnd(8, '·')} ${(w * 100).toFixed(0).padStart(3)}%  ${ang.toFixed(0).padStart(4)}°`);
+    }
+    $('dbgText').textContent = rows.join('\n');
+  }
 
   const hpEl = $('hp'), stEl = $('state');
   let lastLabel = '';
   function frame(dt) {
+    const t0 = performance.now();
     timeScale += ((slow ? .2 : 1) - timeScale) * Math.min(1, dt * 6);
     const sdt = dt * timeScale;
-    if (guy) {
-      guy.update(sdt);
-      skinBlood.update(sdt);
-      const p = guy.P.pelvis.jw;
-      focus.lerp(tmp.set(p.x, Math.max(.45, p.y * .75 + .3), p.z), 1 - Math.exp(-3 * dt));
-      const l = guy.label();
+    for (const g of guys) g.pre(sdt);
+    PH.step(sdt);
+    for (const g of guys) { g.post(sdt); g.skinBlood.update(sdt); }
+    if (sel) {
+      const p = sel.P.pelvis.jw;
+      if (follow) focus.lerp(tmp.set(p.x, Math.max(.45, p.y * .75 + .3), p.z), 1 - Math.exp(-3 * dt));
+      const l = '#' + (sel.idx + 1) + ' ' + sel.label();
       if (l !== lastLabel) { stEl.textContent = l; lastLabel = l; }
-      hpEl.style.width = guy.health.toFixed(1) + '%';
-      hpEl.parentNode.classList.toggle('low', guy.health < 35);
+      hpEl.style.width = sel.health.toFixed(1) + '%';
+      hpEl.parentNode.classList.toggle('low', sel.health < 35);
     }
     blood.update(sdt);
     shakeK *= Math.exp(-dt * 14);
@@ -230,16 +342,24 @@
       focus.y + Math.sin(pitch) * dist,
       focus.z + Math.cos(yaw) * Math.cos(pitch) * dist).add(shake);
     camera.lookAt(focus);
+    // adaptive quality: if physics is eating the frame, back off solver work
+    if (PH.stats.ms > 9 && CFG.quality > .3) CFG.quality -= .01; else if (PH.stats.ms < 4 && CFG.quality < 1) CFG.quality = Math.min(1, CFG.quality + .002);
+    frameMs = frameMs * .9 + (performance.now() - t0) * .1;
   }
   window.__malform = {
-    ready: false, blood, camera, act, setTool,
+    ready: false, blood, camera, act, setTool, PH, CFG, spawn,
+    get sel() { return sel; }, set sel(g) { sel = g; },
     advance(seconds) { for (let t = 0; t < seconds - 1e-9; t += 1 / 60) frame(1 / 60); },
-    render() { renderer.render(scene, camera); },
-    view(y, p, d) { yaw = y; pitch = p; dist = d; },
+    render() { renderer.render(scene, camera); drawDebug(); },
+    view(y, p, d, f) { yaw = y; pitch = p; dist = d; if (f) focus.copy(f); },
+    debug(on) { dbgOn = on; $('dbgOn').checked = on; },
   };
   let last = performance.now();
   if (!TEST) renderer.setAnimationLoop(now => {
-    frame(Math.min(.033, (now - last) / 1000)); last = now;
+    const dt = Math.min(.033, (now - last) / 1000); last = now;
+    fps = fps * .95 + (1 / Math.max(dt, 1e-3)) * .05;
+    frame(dt);
     renderer.render(scene, camera);
+    drawDebug();
   });
 })();

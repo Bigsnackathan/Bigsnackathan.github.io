@@ -5,15 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="data:,">
 <title>MALFORM</title>
-<link rel="stylesheet" href="css/style.css?v=0.2.0">
+<link rel="stylesheet" href="css/style.css?v=0.3.1">
 </head>
 <body>
 <div id="top">
-  <div class="brand">MALFORM <span>alpha 0.1</span></div>
+  <div class="brand">MALFORM <span>alpha 0.2</span></div>
   <div class="health"><div id="hp"></div></div>
   <div id="state"></div>
 </div>
 <button id="mute" class="corner" title="Sound (M)">SOUND</button>
+<button id="tune" class="corner c2" title="Settings and debug (F)">TUNE</button>
+<canvas id="dbg"></canvas>
+<pre id="dbgText"></pre>
+<div id="panel">
+  <div class="ph">SIMULATION <button id="defaults">DEFAULTS</button></div>
+  <label class="chk"><input type="checkbox" id="dbgOn"> Debug overlay (G)</label>
+  <div id="sliders"></div>
+</div>
 <div id="hud">
   <div class="group">
     <button data-tool="shoot" title="1">SHOOT</button>
@@ -29,18 +37,20 @@
 <div id="flash"></div>
 <div id="title">
   <div class="logo">MALFORM</div>
-  <div class="sub">alpha 0.1</div>
+  <div class="sub">alpha 0.2</div>
   <div class="load"><div id="loadbar"></div></div>
   <div id="start">LOADING</div>
-  <div class="keys">drag to look &middot; 1 shoot &middot; 2 punch &middot; 3 drag &middot; T slow-mo &middot; X x-ray &middot; R reset</div>
+  <div class="keys">drag to look &middot; 1 shoot &middot; 2 punch &middot; 3 drag &middot; T slow-mo &middot; X x-ray &middot; F settings &middot; G debug &middot; R reset</div>
 </div>
 <script src="vendor/three.min.js"></script>
-<script src="vendor/GLTFLoader.js?v=0.2.0"></script>
-<script src="vendor/cannon.js?v=0.2.0"></script>
-<script src="js/audio.js?v=0.2.0"></script>
-<script src="js/blood.js?v=0.2.0"></script>
-<script src="js/skinblood.js?v=0.2.0"></script>
-<script src="js/body.js?v=0.2.0"></script>
-<script src="js/main.js?v=0.2.0"></script>
+<script src="vendor/GLTFLoader.js?v=0.3.1"></script>
+<script src="vendor/SkeletonUtils.js?v=0.3.1"></script>
+<script src="vendor/cannon.js?v=0.3.1"></script>
+<script src="js/audio.js?v=0.3.1"></script>
+<script src="js/physics.js?v=0.3.1"></script>
+<script src="js/blood.js?v=0.3.1"></script>
+<script src="js/skinblood.js?v=0.3.1"></script>
+<script src="js/body.js?v=0.3.1"></script>
+<script src="js/main.js?v=0.3.1"></script>
 </body>
 </html>

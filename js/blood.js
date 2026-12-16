@@ -1,7 +1,8 @@
 /* Blood in the room, ported from Blacktop Knuckles (scripts/blood3d.js): glossy teardrop drops,
    splats with a wet sheen, raised beads that dry dark, splash crowns.
    Added here: blood on the walls, which runs down them in drips, and spreading pools. */
-function makeBlood(renderer, scene, ROOM, sfx) {
+function makeBlood(renderer, scene, ROOM, sfx, groundY) {
+  groundY = groundY || (() => 0);
   const V3 = THREE.Vector3, rnd = (a, b) => a + Math.random() * (b - a), clamp = THREE.MathUtils.clamp;
   const WALL_H = 4;
 
@@ -33,7 +34,7 @@ function makeBlood(renderer, scene, ROOM, sfx) {
     SURF.push(s);
     return s;
   }
-  const floor = surface(ROOM * 2, ROOM * 2, 200, new V3(0, .002, 0), 0, -Math.PI / 2);
+  const floor = surface(ROOM * 2, ROOM * 2, 200, new V3(0, .014, 0), 0, -Math.PI / 2);
   floor.uv = p => [(p.x + ROOM) * floor.px, (p.z + ROOM) * floor.px];
   const walls = [];
   for (let i = 0; i < 4; i++) {
@@ -149,8 +150,9 @@ function makeBlood(renderer, scene, ROOM, sfx) {
         q.p.clampScalar(-lim, lim);
         paint(w, q.p, q.r * rnd(3, 5), q.v.clone().addScaledVector(w.n, vn), e, rnd(.75, .95));
         if (q.r > .004 && Math.random() < .35) run(w, q.p, q.r * rnd(30, 70));
-      } else if (q.p.y <= .003) {
+      } else if (q.p.y <= groundY(q.p.x, q.p.z) + .003) {
         dead = true;
+        if (groundY(q.p.x, q.p.z) > .02) { PT[i] = PT[PT.length - 1]; PT.pop(); continue; }
         const sp = q.v.length(), vn = Math.max(.04, -q.v.y), e = clamp(sp / vn, 1, 4);
         const hl = Math.hypot(q.v.x, q.v.z), dx = hl > 1e-4 ? q.v.x / hl : 1, dz = hl > 1e-4 ? q.v.z / hl : 0;
         paint(floor, q.p, q.r * rnd(3.2, 5.5), new V3(dx, 0, dz), e, rnd(.7, .95));
@@ -183,7 +185,7 @@ function makeBlood(renderer, scene, ROOM, sfx) {
         b.t += beadT;
         const dry = clamp(b.t / 90, 0, 1);
         Q.setFromAxisAngle(UP, b.a);
-        BI.setMatrixAt(m, M.compose(P.set(b.x, .003, b.z), Q, S.set(b.rx * (1 + .25 * dry), b.h * (1 - .75 * dry), b.rz * (1 + .25 * dry))));
+        BI.setMatrixAt(m, M.compose(P.set(b.x, .016, b.z), Q, S.set(b.rx * (1 + .25 * dry), b.h * (1 - .75 * dry), b.rz * (1 + .25 * dry))));
         m++;
       }
       BI.count = m; BI.instanceMatrix.needsUpdate = true;
