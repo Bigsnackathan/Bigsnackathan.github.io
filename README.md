@@ -15,6 +15,15 @@ Ragdoll and blood systems are adapted from Blacktop Knuckles.
 
 ## Running it
 
-The whole game is `index.html`. Double-click it, or serve it with GitHub Pages. No build step, no other files needed.
+No build step. Serve the folder with any static server, e.g. `python3 -m http.server`, then open http://localhost:8000.
+It also runs as-is on GitHub Pages.
 
-`assets/` holds the character model files (GLB, FBX, Blender) for editing or using elsewhere.
+## Layout
+
+- `index.html` the page
+- `css/style.css` UI styles
+- `js/body.js` balance controller, stumble, ragdoll, get-up, wounds
+- `js/blood.js` drops, splats, beads, pools
+- `js/main.js` scene, camera, input, x-ray layers
+- `assets/` the character (`guy.glb` is what the page loads; FBX and Blender source included)
+- `vendor/` three.js r128, GLTFLoader, cannon.js

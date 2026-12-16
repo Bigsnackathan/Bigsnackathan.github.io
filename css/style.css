@@ -1,0 +1,9 @@
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #2b2d30; }
+  canvas { display: block; touch-action: none; cursor: crosshair; }
+  #hud { position: fixed; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 8px; }
+  #hud button { font: 600 12px ui-monospace, Menlo, monospace; letter-spacing: .08em; color: #e8e6e1; background: #16171acc; border: 1px solid #ffffff2b; border-radius: 3px; padding: 11px 13px; min-width: 84px; }
+  #hud button.on { background: #7d0b10; border-color: #c2262e; }
+  #top { position: fixed; top: calc(12px + env(safe-area-inset-top)); left: 14px; font: 600 12px ui-monospace, Menlo, monospace; letter-spacing: .14em; color: #e8e6e1; pointer-events: none; }
+  #top b { font-size: 16px; }
+  #state { margin-top: 6px; color: #a5a29b; }
+  #msg { position: fixed; inset: 0; display: grid; place-items: center; color: #e8e6e1; font: 14px ui-monospace, monospace; pointer-events: none; }
