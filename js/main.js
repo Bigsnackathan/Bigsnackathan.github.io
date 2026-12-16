@@ -220,17 +220,17 @@
     const N = ra.clone().cross(rb).normalize();
     const secs = Math.max(.03, (b[2] - a[2]) / 1000), speed = Math.min(2.5, len / innerHeight / secs);
     const swing = rb.clone().sub(ra).normalize();
-    // sample along the swipe; first hit on each body part gets cut
-    const done = new Map(); let cuts = 0;
+    // sample along the swipe: everywhere it crossed a body, the blade plane goes through that body
+    const touched = new Map(); let cuts = 0;
     const skins = guys.map(g => g.skin);
-    for (let i = 0; i <= 24; i++) {
-      const t = i / 24, k = Math.min(pts.length - 1, Math.round(t * (pts.length - 1))), p = pts[k];
+    for (let i = 0; i <= 30; i++) {
+      const k = Math.min(pts.length - 1, Math.round(i / 30 * (pts.length - 1))), p = pts[k];
       const h = rayAt(p[0], p[1]).intersectObjects(skins, false)[0];
       if (!h) continue;
-      const g = h.object.userData.guy, list = done.get(g) || [];
-      if (list.some(q => q.distanceTo(h.point) < .16) || list.length >= 3) continue;
-      list.push(h.point.clone()); done.set(g, list);
-      const r = g.cut(h.point, N, { dir: swing, force: .6 + speed * .6 });
+      const g = h.object.userData.guy; if (!touched.has(g)) touched.set(g, []); touched.get(g).push(h.point.clone());
+    }
+    for (const [g, list] of touched) {
+      const r = g.cut(list, N, { dir: swing, force: .6 + speed * .6 });
       if (r) { cuts++; sel = g; follow = true; shakeK = .03; }
     }
     return cuts;

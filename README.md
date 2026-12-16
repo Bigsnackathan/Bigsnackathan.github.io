@@ -34,14 +34,18 @@ Ragdoll physics are ported from Blacktop Knuckles, and the blood is adapted from
 
 ## Slicing and gore
 
-Cuts are real and procedural, the same idea as Brutalistick: the blade is a plane, and the skinned mesh is cut along it at runtime.
-Triangles crossing the plane are split exactly on it, the cut-off side is re-skinned to the bones that leave with it,
-and both open ends get a cap: skin rim, fat, muscle, bone and marrow. The physics body is split at the same place:
-near a joint the joint is severed, through the middle of a limb the body is split in two and the far half becomes its own
-body (its half of the mesh follows a spare bone). Pieces can be cut again.
-Stumps pump arterial blood with the heartbeat and run blood down the skin; the cut-off piece drains for a few seconds.
-Cuts throw meat chunks, leave bone ends, and torso cuts spill a physical rope of intestine. Head or torso cuts kill;
-losing a leg means he can't get up.
+Cut anywhere. The blade is a plane, and every body part it actually passes through is split along it, wherever on the
+part, at any angle, as many times as you like: through the skull, diagonally from shoulder to hip, lengthwise down the
+torso, a hand in half, a severed leg into three.
+- The skinned mesh is cut along the plane at runtime: triangles crossing it are split exactly on it, and both open ends
+  get a cap (skin rim, fat, muscle, bone and marrow).
+- The physics body is split into two bodies at the same place; the half holding the joint towards his centre keeps the
+  bone, the other half becomes its own body with its half of the skin following a spare bone. Every joint goes with the
+  half it sits in, so a cut through the elbow leaves the right bits connected.
+- Whatever is no longer connected to his pelvis is severed: no muscle, its own ragdoll.
+- Stumps still connected to him pump arterial blood with his heartbeat and run blood down the skin; cut-off pieces drain
+  for a few seconds. Cuts throw meat chunks, leave bone ends, and torso cuts spill a physical rope of intestine.
+- Head, or severing the chest from the pelvis, kills him. Any leg cut means he can't get up.
 
 ## VR (first version)
 

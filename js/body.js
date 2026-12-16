@@ -117,7 +117,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     G.wounds.length = 0;
     dropRag();
     PIECES.length = 0; STUMPS.length = 0; SEVIGN.clear(); G.noLegs = false; G.cuts = G.cuts || 0;
-    for (const p of ORDER) { p.cut = false; p.mid = false; }
+    for (const p of ORDER) p.cut = false;
     for (const n of RAGN) H[n] = null;
     if (gore) gore.clear(G);
     if (slicer) { slicer.reset(); skinBlood.rebuild(); }
@@ -499,8 +499,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   }
   // self-collision (Blacktop's SELFC): only while he's limp, and pairs already touching stay off until they part
   G.selfPair = (a, b) => {
-    if ((a.sev || 0) !== (b.sev || 0)) return sevPair(a, b);
-    if (a.piece || b.piece) return true;
+    if (SEVIGN.size && SEVIGN.has(pairKey(a, b)) && !sevPair(a, b)) return false;
+    if ((a.sev || 0) !== (b.sev || 0) || a.piece || b.piece) return true;
     if (G.mode !== 'rag' || !SELFC[a.pi * 16 + b.pi]) return false;
     const key = a.pi < b.pi ? a.pi * 16 + b.pi : b.pi * 16 + a.pi;
     if (ign.has(key)) { if (selfOverlap(a, b, .012)) return false; ign.delete(key); }
@@ -749,6 +749,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   }
   // postRag: speed cap, never under the floor, ground friction, no helicoptering limbs
   function postRag(dt) {
+    for (const pc of PIECES) { const vv = pc.b.velocity, sp = vv.length(); if (sp > 14) vv.scale(14 / sp, vv); const w = pc.b.angularVelocity, s2 = w.length(); if (s2 > 20) w.scale(20 / s2, w); }
     for (const n of RAGN) {
       const b = P[n].b, vv = b.velocity, sp = vv.length();
       if (sp > 14) vv.scale(14 / sp, vv);
@@ -995,7 +996,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     if (kind === 'shot' && /^leg/.test(lb)) G.limp[lb] = Math.max(G.limp[lb] || 0, .55);
     if (p.n === 'head') G.limp.head = Math.max(G.limp.head || 0, kind === 'punch' ? .7 : 1);
     roll = null;
-    const push = dir.clone().setY(0).normalize(), power = (kind === 'punch' ? 1.35 : 1.2) * (o.power || 1), rn = ragName(p.n), b = P[rn].b;
+    const push = dir.clone().setY(0).normalize(), power = (kind === 'punch' ? 1.35 : 1.2) * (o.power || 1), rn = ragName(p.n), nh = G.near(point), b = nh && nh.d < .06 ? nh.body : P[rn].b;
     const imp = dir.clone().multiplyScalar(P[rn].m * (kind === 'punch' ? 1.6 : .8) * (G.mode === 'rag' ? 2.4 : 1) * (o.power || 1));
     b.applyImpulse(new CANNON.Vec3(imp.x, imp.y, imp.z), new CANNON.Vec3(point.x - b.position.x, point.y - b.position.y, point.z - b.position.z));
     react(rn, push, clamp(power * (p.n === 'head' ? .7 : .38), .2, 1));
@@ -1013,178 +1014,219 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   }
 
 
-  /* ---------- slicing ----------
-     A blade plane cuts the real mesh (slicer.js) and the physics body at the same place:
-     - near a joint: the joint is severed and everything beyond it comes away as one free ragdoll piece
-     - through the middle of a limb: the part's body is split in two at the cut, the far half becomes a new body that
-       carries the joints beyond it, and its half of the mesh follows a spare bone driven by that body
-     The open ends get flesh-and-bone caps, bone ends, pumping arterial spray, meat chunks; a torso cut spills guts. */
-  const KIDS = {}; for (const n of RAGN) if (RD[n].p) (KIDS[RD[n].p] = KIDS[RD[n].p] || []).push(n);
-  const subtree = n => [n].concat(...(KIDS[n] || []).map(subtree));
+  /* ---------- slicing: cut anywhere ----------
+     The blade is a plane. Every body it actually passes through (near where it hit) is split in two along it, whatever
+     the part, wherever on the part, at any angle, as many times as you like:
+     - the skin is cut along the plane (slicer.js), each half capped with skin, fat, muscle, bone and marrow
+     - the physics body is split into two bodies; the half with the joint towards his centre keeps the bone, the other
+       half becomes a new body whose half of the skin follows a spare bone; every joint goes with the half it sits in
+     - whatever is no longer connected to his pelvis is severed: no muscle, its own ragdoll piece
+     Open ends get bone ends, pumping arterial spray while connected to a beating heart, meat chunks, and guts. */
   const STUMPS = [], SEVIGN = new Set();
-  let sevId = 0;
-  const bonesUnder = b => { const out = []; b.traverse(o => { if (o.isBone && !/^CutPiece/.test(o.name)) out.push(slicer.boneIndex(o)); }); return out.filter(i => i >= 0); };
-  function boneSet(parts, deep) { const s = new Set(); for (const n of parts) { if (deep) for (const i of bonesUnder(P[n].bone)) s.add(i); else s.add(slicer.boneIndex(P[n].bone)); } return s; }
-  // severed bodies collide with what's left of him, except pairs that were touching at the moment of the cut
+  const pairKey = (a, b) => a.id < b.id ? a.id + ':' + b.id : b.id + ':' + a.id;
+  const torsoN = n => n === 'chest' || n === 'belly' || n === 'pelvis';
+  // which bone each body drives: a part's own bone plus its non-part children (fingers, toes, jaw, eyes), or a spare
+  const partBones = {};
+  { const isPart = new Set(ORDER.map(p => p.bone));
+    for (const p of ORDER) { const out = []; const walk = o => { if (!o.isBone) return; if (o !== p.bone && isPart.has(o)) return; if (/^CutPiece/.test(o.name)) return; out.push(o); o.children.forEach(walk); }; walk(p.bone); partBones[p.n] = out; } }
+  function bodyBones(b) {
+    const pc = PIECES.find(x => x.b === b);
+    if (pc) return { main: pc.spare.idx, bones: new Set([pc.spare.idx]), bone: pc.spare.bone };
+    const n = b.part.n;
+    return { main: slicer.boneIndex(P[n].bone), bones: new Set(partBones[n].map(o => slicer.boneIndex(o))), bone: P[n].bone };
+  }
+  const parentJoint = b => { for (const n of RAGN) if (C[n] && P[n].b === b) return n; return null; };
   function sevPair(a, b) {
-    const key = a.id < b.id ? a.id + ':' + b.id : b.id + ':' + a.id;
+    const key = pairKey(a, b);
     if (SEVIGN.has(key)) { if (selfOverlap(a, b, .01)) return false; SEVIGN.delete(key); }
     return true;
-  }
-  function markSevered(bodies) {
-    const id = ++sevId;
-    for (const b of bodies) b.sev = id;
-    for (const a of OWN.bodies) for (const b of bodies) if (a.sev !== b.sev && selfOverlap(a, b, .01)) SEVIGN.add(a.id < b.id ? a.id + ':' + b.id : b.id + ':' + a.id);
   }
   function removeJoint(k) {
     for (const c of [C[k], H[k]]) if (c) { world.removeConstraint(c); const i = OWN.cons.indexOf(c); if (i >= 0) OWN.cons.splice(i, 1); }
     C[k] = null; H[k] = null;
   }
-  function moveJoint(k, newA) {   // re-make k's joint with a new parent body in the same frame
-    const R = RD[k], Q = RD[R.p], a = R.ax, pa = R.j.clone().sub(Q.c), pb = R.j.clone().sub(R.c), hinge = !!H[k];
+  function moveJoint(k, newA) {   // re-make k's joint on a new parent body (same frame, so same pivots)
+    const old = C[k], hinge = !!H[k], pa = old.pivotA.clone(), pb = old.pivotB.clone(), R = RD[k], a = R.ax;
     removeJoint(k);
-    const c = new CANNON.ConeTwistConstraint(newA, P[k].b, {
-      pivotA: new CANNON.Vec3(pa.x, pa.y, pa.z), pivotB: new CANNON.Vec3(pb.x, pb.y, pb.z),
-      axisA: new CANNON.Vec3(0, a * Math.cos(R.cr), a * Math.sin(R.cr)), axisB: new CANNON.Vec3(0, a, 0), angle: R.cone, twistAngle: R.tw, maxForce: 1e6
-    });
+    const c = new CANNON.ConeTwistConstraint(newA, P[k].b, { pivotA: pa, pivotB: pb,
+      axisA: new CANNON.Vec3(0, a * Math.cos(R.cr), a * Math.sin(R.cr)), axisB: new CANNON.Vec3(0, a, 0), angle: R.cone, twistAngle: R.tw, maxForce: 1e6 });
     c.collideConnected = false; hingeAdd(c); C[k] = c;
     if (hinge) hinge4(k, newA);
   }
+  // connected groups of bodies; the one with the pelvis is him, everything else is severed
+  function regroup() {
+    const adj = new Map(); for (const b of OWN.bodies) adj.set(b, []);
+    for (const n of RAGN) if (C[n]) { adj.get(C[n].bodyA).push(C[n].bodyB); adj.get(C[n].bodyB).push(C[n].bodyA); }
+    let id = 0; const seen = new Set();
+    const order = [P.pelvis.b, ...OWN.bodies];
+    for (const s0 of order) {
+      if (seen.has(s0)) continue;
+      const q = [s0]; seen.add(s0);
+      while (q.length) { const b = q.pop(); b.sev = id; for (const c of adj.get(b) || []) if (!seen.has(c)) { seen.add(c); q.push(c); } }
+      id++;
+    }
+    for (const n of RAGN) { const was = P[n].cut; P[n].cut = P[n].b.sev !== 0; if (P[n].cut && !was) G.limp[LIMB(n)] = 99; }
+  }
   const bodyT = b => new THREE.Matrix4().compose(V3c(b.position), Q4c(b.quaternion), ONE);
-  function stump(body, atW, nW, r, kind) {   // remembers where the open end is on its body, for the bleeding
+  function stump(body, atW, nW, r, part) {
     const lp = new CANNON.Vec3(); body.pointToLocalFrame(new CANNON.Vec3(atW.x, atW.y, atW.z), lp);
     const ln = new CANNON.Vec3(); body.vectorToLocalFrame(new CANNON.Vec3(nW.x, nW.y, nW.z), ln);
-    const s = { body, lp, ln, r, t: 0, kind, drip: 0, riv: 0, vert: skinBlood.nearest(atW) };
-    STUMPS.push(s); return s;
+    const s = { body, lp, ln, r, t: 0, drip: 0, riv: 0, vert: skinBlood.nearest(atW), part };
+    STUMPS.push(s); if (STUMPS.length > 40) STUMPS.shift(); return s;
   }
-  const torsoCut = k => k === 'chest' || k === 'belly';
   const RAD = { pelvis: .09, belly: .08, chest: .085, head: .045, uaL: .036, uaR: .036, laL: .028, laR: .028, handL: .024, handR: .024, ulL: .055, ulR: .055, llL: .04, llR: .04, footL: .03, footR: .03 };
-  // blade: a point on the cutting plane and its normal (world). Returns the part cut, or null.
-  function cut(point, normal, o = {}) {
+  const SW = new CANNON.Vec3();
+  // points: where the blade met him (one or more); normal: the blade plane; o.dir: which way the blade was moving
+  function cut(points, normal, o = {}) {
     if (!slicer) return null;
-    const nb = G.near(point), p0 = nb ? nb.body.part : partAt(point); if (!p0) return null;
-    let n = p0.n;
-    const b = P[n].b, R = RD[n];
-    // where along the part the blade crossed (0 = joint, 1 = far end)
-    const jW = v(0, 0, 0), eW = v(0, 0, 0), q = Qof(b);
-    const axL = R.sh.length >= 2 && /^(ua|la|ul|ll)/.test(n) ? v(R.sh[0][0] - R.sh[1][0], R.sh[0][1] - R.sh[1][1], R.sh[0][2] - R.sh[1][2]).normalize() : null;
-    let L = 0;
-    if (axL) { L = R.j.distanceTo(R.c) * 2; jW.copy(axL).multiplyScalar(-L / 2).applyQuaternion(q).add(Vof(b)); eW.copy(axL).multiplyScalar(L / 2).applyQuaternion(q).add(Vof(b)); }
-    let u = 0;
-    if (axL) { const d = eW.clone().sub(jW); u = clamp(point.clone().sub(jW).dot(d) / d.lengthSq(), 0, 1); }
-    let mode, k;
-    if (n === 'head') { mode = 'joint'; k = 'head'; }
-    else if (n === 'chest') { const lx = point.clone().sub(Vof(b)).applyQuaternion(q.clone().invert()); if (lx.y > .06 && Math.abs(lx.x) < .07) { mode = 'joint'; k = 'head'; } else if (Math.abs(lx.x) > .1) { mode = 'joint'; k = lx.x > 0 ? 'uaL' : 'uaR'; } else { mode = 'joint'; k = 'chest'; } }
-    else if (n === 'belly') { mode = 'joint'; k = 'chest'; }
-    else if (n === 'pelvis') { mode = 'joint'; k = 'belly'; }
-    else if (/^(hand|foot)/.test(n)) { mode = 'joint'; k = n; }
-    else if (u < .18) { mode = 'joint'; k = n; }
-    else if (u > .85) { mode = 'joint'; k = KIDS[n][0]; }
-    else mode = 'mid';
-    if (mode === 'joint' && (!C[k] || P[k].cut && C[k] === null)) return null;
-    if (mode === 'mid' && (P[n].mid || !slicer.SPARE.some(s => !s.used))) { if (!C[KIDS[n][0]]) return null; mode = 'joint'; k = KIDS[n][0]; }
-    const torso = mode === 'joint' && (k === 'chest' || k === 'belly');
+    if (!Array.isArray(points)) points = [points];
+    const N = normal.clone().normalize(), P0 = points[0].clone(), reach = o.reach || .06;
+    // bodies the plane passes through, near the blade
+    const cands = [];
+    for (const b of OWN.bodies) {
+      let lo = 1e9, hi = -1e9;
+      for (let i = 0; i < b.shapes.length; i++) {
+        b.quaternion.vmult(b.shapeOffsets[i], SW); SW.vadd(b.position, SW);
+        const d = (SW.x - P0.x) * N.x + (SW.y - P0.y) * N.y + (SW.z - P0.z) * N.z, r = b.shapes[i].radius;
+        lo = Math.min(lo, d - r); hi = Math.max(hi, d + r);
+      }
+      if (lo > 0 || hi < 0) continue;
+      // only what the blade actually touched: the body it hit, and anything else right there (both sides of a joint)
+      const close = points.some(p => { const nn = G.near(p); return nn && (nn.body === b || bodyDist(b, p) < Math.min(reach, Math.max(.02, nn.d + .025))); });
+      if (!close) continue;
+      cands.push(Object.assign({ b }, bodyBones(b)));
+    }
+    // a blade through the torso carries on into the next torso segment if the plane runs through it there too
+    for (const c of cands.slice()) {
+      if (!torsoN(c.b.part.n)) continue;
+      for (const n of RAGN) {
+        if (!C[n] || !torsoN(n) && n !== 'pelvis') continue;
+        const other = C[n].bodyA === c.b ? C[n].bodyB : C[n].bodyB === c.b ? C[n].bodyA : null;
+        if (!other || !torsoN(other.part.n) || cands.some(x => x.b === other)) continue;
+        let lo = 1e9, hi = -1e9;
+        for (let i = 0; i < other.shapes.length; i++) { other.quaternion.vmult(other.shapeOffsets[i], SW); SW.vadd(other.position, SW); const d = (SW.x - P0.x) * N.x + (SW.y - P0.y) * N.y + (SW.z - P0.z) * N.z, r = other.shapes[i].radius; lo = Math.min(lo, d - r); hi = Math.max(hi, d + r); }
+        if (lo < 0 && hi > 0 && points.some(p => bodyDist(other, p) < .2)) cands.push(Object.assign({ b: other }, bodyBones(other)));
+      }
+    }
+    if (!cands.length) return null;
+    const st = slicer.classify(P0, N, cands.map(c => ({ bones: c.bones })));
+    const entries = [];
+    cands.forEach((c, k) => {
+      const S = st[k];
+      if (S.pos < 12 || S.neg < 12) return;   // the plane only grazes it
+      const sp = slicer.spare(); if (!sp) return;
+      // the half holding the joint towards his centre keeps the body
+      const pj = parentJoint(c.b);
+      let keep;
+      if (pj) { const w = new CANNON.Vec3(); c.b.pointToWorldFrame(C[pj].pivotB, w); keep = (w.x - P0.x) * N.x + (w.y - P0.y) * N.y + (w.z - P0.z) * N.z > 0 ? 1 : -1; }
+      else keep = S.pos >= S.neg ? 1 : -1;
+      entries.push(Object.assign(c, { S, keep, sp, spare: sp.idx }));
+    });
+    if (!entries.length) return null;
     wake(); if (G.mode !== 'rag') fall(.2);
-    // the cut plane: blade angle, eased towards square across the limb so cuts aren't absurdly long
-    const N = normal.clone().normalize();
-    let P0, axisW;
-    if (mode === 'joint') {
-      const kb = P[k].b, parent = C[k].bodyA;
-      const jk = new CANNON.Vec3(); kb.pointToWorldFrame(C[k].pivotB, jk);
-      P0 = V3c(jk);
-      axisW = Vof(kb).sub(P0).normalize();
-      if (k === 'chest' || k === 'belly') axisW = v(0, 1, 0).applyQuaternion(Qof(kb));
-      if (/^ua/.test(k)) axisW = v(RD[k].side, 0, 0).applyQuaternion(Qof(parent));   // shoulder: cut off sideways
-      P0.addScaledVector(axisW, k === 'head' ? .085 : k === 'chest' || k === 'belly' ? .02 : .012);
-    } else { P0 = jW.clone().lerp(eW, u); axisW = eW.clone().sub(jW).normalize(); }
-    if (N.dot(axisW) < 0) N.negate();
-    N.multiplyScalar(.55).addScaledVector(axisW, .45).normalize();
-    if (N.dot(axisW) < .35) N.addScaledVector(axisW, .35 - N.dot(axisW)).normalize();
     model.updateMatrixWorld(true);
-    let res, pieceBodies, proxBody, distBody, rr;
-    if (mode === 'joint') {
-      const parts = subtree(k), parentPart = RD[k].p;
-      const S = boneSet(parts, true), X = slicer.boneIndex(P[parentPart].bone), grow = new Set(S);
-      // the shoulder bone sits between chest and arm
-      if (/^ua/.test(k)) { const sh = P[k].bone.parent; if (sh && sh.isBone && sh !== P.chest.bone) grow.add(slicer.boneIndex(sh)); }
-      res = slicer.slice(P0, N, { S, D: slicer.boneIndex(P[k].bone), X, cand: new Set([...grow, X, ...bonesUnder(P[parentPart].bone)]), grow, seed: S,
-        near: { bones: new Set([X, ...bonesUnder(P[parentPart].bone).filter(i => !S.has(i))]), r: torsoCut(k) ? .3 : RAD[k] * 2.2 } });
-      if (!res) return null;
-      proxBody = C[k].bodyA; distBody = P[k].b;
-      removeJoint(k);
-      for (const x of parts) { P[x].cut = true; G.limp[LIMB(x)] = 99; }
-      pieceBodies = parts.map(x => P[x].b);
-      for (const pc of PIECES) if (parts.includes(pc.parent)) pieceBodies.push(pc.b);
-      rr = RAD[k];
-    } else {
-      const sp = slicer.SPARE.find(s => !s.used);
-      const kids = (KIDS[n] || []).flatMap(subtree), S = boneSet(kids, true);
-      const own = slicer.boneIndex(P[n].bone), cand = new Set([...S, own, slicer.boneIndex(P[RD[n].p].bone)]);
-      // the spare bone starts exactly where this part's bone is
-      sp.used = true; sp.B0 = P[n].bone.matrixWorld.clone();
+    // spares start exactly on the bone they replace
+    for (const e of entries) {
+      const sp = e.sp; sp.B0 = e.bone.matrixWorld.clone();
       sp.bone.matrix.copy(new THREE.Matrix4().copy(model.matrixWorld).invert().multiply(sp.B0)); sp.bone.matrixWorld.copy(sp.B0);
-      skin.skeleton.boneInverses[sp.idx].copy(skin.skeleton.boneInverses[own]);
-      res = slicer.slice(P0, N, { S, D: sp.idx, X: own, cand, grow: new Set([...S, own]), seed: new Set([...S, own]), near: { bones: new Set([slicer.boneIndex(P[RD[n].p].bone)]), r: RAD[n] * 2 } });
-      if (!res) { sp.used = false; return null; }
-      // split the body: near half stays, far half becomes a new body in the same frame
-      const s0 = -L / 2 + u * L, r = R.sh[0][3], m = b.mass;
-      const Xd = new CANNON.Body({ mass: m * (1 - u) + .05, material: PH.M.flesh });
-      Xd.addShape(new CANNON.Sphere(r), new CANNON.Vec3(...axL.clone().multiplyScalar((s0 + L / 2) / 2).toArray()));
-      Xd.position.copy(b.position); Xd.quaternion.copy(b.quaternion); Xd.velocity.copy(b.velocity); Xd.angularVelocity.copy(b.angularVelocity);
-      Xd.linearDamping = b.linearDamping; Xd.angularDamping = b.angularDamping; Xd.allowSleep = false;
-      Xd.pi = b.pi; Xd.part = P[n]; Xd.owner = G; Xd.piece = true;
-      world.addBody(Xd); OWN.bodies.push(Xd);
+      skin.skeleton.boneInverses[sp.idx].copy(skin.skeleton.boneInverses[e.main]);
+    }
+    // bones of bodies that weren't cut: which side they are on
+    const sideOf = new Map();
+    for (const b of OWN.bodies) {
+      if (entries.some(e => e.b === b)) continue;
+      const d = (b.position.x - P0.x) * N.x + (b.position.y - P0.y) * N.y + (b.position.z - P0.z) * N.z, sd = d > 0 ? 1 : -1;
+      for (const i of bodyBones(b).bones) sideOf.set(i, sd);
+    }
+    const res = slicer.cut(entries.map(e => ({ bones: e.bones, keep: e.keep, spare: e.spare, main: e.main })), sideOf);
+    G.lastCut = res; G.stumps = STUMPS;
+    // split the physics bodies
+    const fresh = [];
+    for (const e of entries) {
+      const b = e.b, other = -e.keep, mass = b.mass;
+      const keepShapes = [], newShapes = [];
+      for (let i = 0; i < b.shapes.length; i++) {
+        b.quaternion.vmult(b.shapeOffsets[i], SW); SW.vadd(b.position, SW);
+        const d = (SW.x - P0.x) * N.x + (SW.y - P0.y) * N.y + (SW.z - P0.z) * N.z, r = b.shapes[i].radius;
+        // a sphere the blade went through shrinks to what's left on its side
+        const rr = Math.min(r, Math.max(.012, Math.abs(d) + r * .25));
+        ((d > 0 ? 1 : -1) === e.keep ? keepShapes : newShapes).push([b.shapeOffsets[i].clone(), rr]);
+      }
+      const local = (wp) => { const l = new CANNON.Vec3(); b.pointToLocalFrame(new CANNON.Vec3(wp.x, wp.y, wp.z), l); return l; };
+      const cK = e.keep > 0 ? e.S.cp : e.S.cn, cN = e.keep > 0 ? e.S.cn : e.S.cp, eK = e.keep > 0 ? e.S.ep : e.S.en, eN = e.keep > 0 ? e.S.en : e.S.ep;
+      if (!keepShapes.length) keepShapes.push([local(cK), clamp(eK * .6, .015, .07)]);
+      if (!newShapes.length) newShapes.push([local(cN), clamp(eN * .6, .015, .07)]);
+      const fK = e.keep > 0 ? e.S.pos : e.S.neg, fN = e.keep > 0 ? e.S.neg : e.S.pos, mN = Math.max(.08, mass * fN / (fK + fN));
+      const Bn = new CANNON.Body({ mass: mN, material: PH.M.flesh });
+      for (const [off, r] of newShapes) Bn.addShape(new CANNON.Sphere(r), off);
+      Bn.position.copy(b.position); Bn.quaternion.copy(b.quaternion); Bn.velocity.copy(b.velocity); Bn.angularVelocity.copy(b.angularVelocity);
+      Bn.linearDamping = b.linearDamping; Bn.angularDamping = b.angularDamping; Bn.allowSleep = false;
+      Bn.pi = b.pi; Bn.part = b.part; Bn.owner = G; Bn.piece = true;
+      world.addBody(Bn); OWN.bodies.push(Bn);
       b.shapes.length = b.shapeOffsets.length = b.shapeOrientations.length = 0;
-      b.addShape(new CANNON.Sphere(r), new CANNON.Vec3(...axL.clone().multiplyScalar((-L / 2 + s0) / 2).toArray()));
-      b.mass = Math.max(.1, m * u); b.updateMassProperties(); b.aabbNeedsUpdate = true;
-      Xd.updateMassProperties();
-      for (const kk of KIDS[n] || []) moveJoint(kk, Xd);
-      for (const x of kids) { P[x].cut = true; G.limp[LIMB(x)] = 99; }
-      P[n].mid = true; G.limp[LIMB(n)] = 99;
-      sp.T0inv = bodyT(Xd).invert(); sp.Tnow = new THREE.Matrix4();
-      PIECES.push({ b: Xd, spare: sp, parent: n });
-      proxBody = b; distBody = Xd; pieceBodies = [Xd, ...kids.map(x => P[x].b)];
-      rr = RAD[n];
+      for (const [off, r] of keepShapes) b.addShape(new CANNON.Sphere(r), off);
+      b.mass = Math.max(.08, mass - mN); b.updateMassProperties(); b.aabbNeedsUpdate = true; b.updateBoundingRadius && b.updateBoundingRadius();
+      Bn.updateMassProperties();
+      // joints go with the half they are in
+      for (const n of RAGN) if (C[n] && C[n].bodyA === b) {
+        const w = new CANNON.Vec3(); b.pointToWorldFrame(C[n].pivotA, w);
+        const d = (w.x - P0.x) * N.x + (w.y - P0.y) * N.y + (w.z - P0.z) * N.z;
+        if ((d > 0 ? 1 : -1) === other) moveJoint(n, Bn);
+      }
+      e.sp.T0inv = bodyT(Bn).invert(); e.sp.Tnow = new THREE.Matrix4();
+      PIECES.push({ b: Bn, spare: e.sp, part: b.part.n });
+      e.Bn = Bn; fresh.push(Bn);
     }
-    markSevered(pieceBodies);
+    regroup();
+    // nothing that was touching at the moment of the cut gets shoved apart by the solver
+    for (const a of fresh) for (const b of OWN.bodies) if (a !== b && selfOverlap(a, b, .01)) SEVIGN.add(pairKey(a, b));
+    for (const e of entries) for (const b of OWN.bodies) if (b !== e.b && b.sev !== e.b.sev && selfOverlap(e.b, b, .01)) SEVIGN.add(pairKey(e.b, b));
+    // what came off follows the blade
+    const push = (o.dir || N).clone().multiplyScalar(o.force == null ? 1 : o.force);
+    for (const b of OWN.bodies) if (b.sev !== 0 && fresh.some(f => f.sev === b.sev) || fresh.includes(b) && b.sev !== 0) { b.velocity.x += push.x; b.velocity.y += push.y + .4; b.velocity.z += push.z; }
+    // gore at each cut body
+    let torso = false, head = false;
+    for (const e of entries) {
+      const n = e.b.part.n, r = RAD[n] || .04;
+      const bp = V3c(e.b.position), at = bp.clone().addScaledVector(N, -bp.clone().sub(P0).dot(N));
+      const nK = N.clone().multiplyScalar(-e.keep);   // out of the kept half
+      stump(e.b, at, nK, r, n); stump(e.Bn, at, nK.clone().negate(), r, n);
+      blood.burst(at, nK, torsoN(n) || n === 'head' ? 110 : 45, 1.3); blood.burst(at, nK.clone().negate(), 35, 1);
+      if (gore) {
+        gore.gibs(at, nK, torsoN(n) ? 14 : 5, torsoN(n) ? 1.4 : 1);
+        if (!torsoN(n) && n !== 'head' || n === 'pelvis') {
+          const s1 = gore.boneStub(e.bone, at, nK, r); s1.userData.owner = G;
+          model.updateMatrixWorld(true);
+          const s2 = gore.boneStub(e.sp.bone, at, nK.clone().negate(), r); s2.userData.owner = G;
+        }
+        if (n === 'belly' || n === 'pelvis' || (n === 'chest' && at.y < P.chest.b.position.y)) gore.guts(e.b.sev === 0 ? e.b : e.Bn, at, e.b.sev === 0 ? nK : nK.clone().negate(), G);
+      }
+      skinBlood.splash(skinBlood.nearest(at), .07, 2);
+      if (torsoN(n)) torso = true; if (n === 'head') head = true;
+    }
     skinBlood.rebuild();
-    // the piece comes away with the blade
-    const push = (o.dir || N).clone().multiplyScalar(o.force || 1.2);
-    for (const pb of pieceBodies) { pb.velocity.x += push.x + N.x * .6; pb.velocity.y += push.y + N.y * .6 + .5; pb.velocity.z += push.z + N.z * .6; }
-    // gore
-    G.lastCut = res; G.stumps = STUMPS; G.stumps = STUMPS;
-    const C0 = res.center || P0, rad = THREE.MathUtils.clamp(res.radius * .8 || rr, rr * .7, rr * 1.4);
-    stump(proxBody, C0, N, rad, 'prox');
-    stump(distBody, C0, N.clone().negate(), rad, 'dist');
-    blood.burst(C0, N, torso ? 160 : 70, 1.4); blood.burst(C0, N.clone().negate(), torso ? 90 : 40, 1.1);
-    if (gore) {
-      gore.gibs(C0, N, torso ? 26 : 10, torso ? 1.6 : 1);
-      if (!torso) {
-        const pb = mode === 'joint' ? P[RD[k].p].bone : P[n].bone;
-        const db = mode === 'joint' ? P[k].bone : PIECES[PIECES.length - 1].spare.bone;
-        const s1 = gore.boneStub(pb, C0, N, rad); s1.userData.owner = G;
-        model.updateMatrixWorld(true);
-        const s2 = gore.boneStub(db, C0, N.clone().negate(), rad); s2.userData.owner = G;
-      } else gore.guts(proxBody, C0, N, G);
-      if (mode === 'joint' && (k === 'belly' || k === 'chest')) setTimeout(() => G.health > -1 && gore.guts(distBody, C0, N.clone().negate(), G), 120);
-    }
-    skinBlood.splash(skinBlood.nearest(C0), .07, 2);
     sfx.flesh(); sfx.flesh();
     // what it does to him
-    const fatal = mode === 'joint' && (k === 'head' || k === 'chest' || k === 'belly');
-    if (fatal) { hurt(1e3); G.cons = 0; }
-    else { hurt(18); G.cons -= .25; if (G.health > 0) sfx.grunt(); }
-    if (/^(ul|ll|foot)/.test(mode === 'joint' ? k : n)) G.noLegs = true;
-    G.cuts++;
-    return mode === 'joint' ? k : n;
+    if (head || P.head.cut || P.chest.cut) { hurt(1e3); G.cons = 0; }
+    else if (torso) { hurt(45); G.cons -= .5; }
+    else { hurt(14); G.cons -= .25; if (G.health > 0) sfx.grunt(); }
+    for (const t of 'LR') if (P['ul' + t].cut || P['ll' + t].cut || P['foot' + t].cut || entries.some(e => /^(ul|ll)/.test(e.b.part.n) && e.b.part.n.endsWith(t))) G.noLegs = true;
+    G.cuts = (G.cuts || 0) + entries.length;
+    return entries.map(e => e.b.part.n).join(',');
   }
+  function bodyDist(b, p) {   // distance from a point to one body's surface
+    let best = 1e9;
+    for (let i = 0; i < b.shapes.length; i++) { b.quaternion.vmult(b.shapeOffsets[i], SW); SW.vadd(b.position, SW); best = Math.min(best, Math.hypot(p.x - SW.x, p.y - SW.y, p.z - SW.z) - b.shapes[i].radius); }
+    return best;
+  }
+
   // spurting from the open ends; arteries pump while the heart does, the cut-off piece drains in a few seconds
   function bleedStumps(dt) {
     let loss = 0;
     const W = new CANNON.Vec3(), NW = new CANNON.Vec3();
     for (const s of STUMPS) {
       s.t += dt;
-      const attached = s.kind === 'prox', pump = attached && G.health > 0 ? 1 : Math.max(0, 1 - (attached ? deadT / 8 : s.t / 5));
+      const attached = s.body.sev === 0, pump = attached && G.health > 0 ? 1 : Math.max(0, 1 - (attached ? deadT / 8 : s.t / 5));
       const flow = Math.max(attached ? .08 : 0, Math.exp(-s.t / (attached ? 26 : 4)));
       if (pump * flow < .02) continue;
       s.body.pointToWorldFrame(s.lp, W); s.body.vectorToWorldFrame(s.ln, NW);
@@ -1208,7 +1250,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   /* ---------- dragging him around ---------- */
   function grabAt(point) {
     wake(); toRagNow();
-    const p = partAt(point), b = bodyOf(p);
+    const nn = G.near(point), p = nn && nn.d < .08 ? nn.body.part : partAt(point), b = nn && nn.d < .08 ? nn.body : bodyOf(p);
     kin = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, collisionFilterGroup: 0, collisionFilterMask: 0 });
     kin.position.set(point.x, point.y, point.z);
     world.addBody(kin);

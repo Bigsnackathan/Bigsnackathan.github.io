@@ -17,7 +17,7 @@ function makeSlicer(model, skin) {
 
   // spare bones for pieces of a part cut through the middle
   const sk = skin.skeleton, base = sk.bones.length, SPARE = [];
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 40; i++) {
     const b = new THREE.Bone(); b.name = 'CutPiece' + i; b.matrixAutoUpdate = false; model.add(b);
     SPARE.push({ bone: b, idx: base + i, used: false });
   }
@@ -59,150 +59,190 @@ function makeSlicer(model, skin) {
   const t3 = new V3(), M = new M4(), M3 = new THREE.Matrix3();
   function boneMatrix(i) { const b = skin.skeleton.bones[i]; return new M4().multiplyMatrices(b.matrixWorld, skin.skeleton.boneInverses[i]); }
 
-  /* spec: { S: Set of bone indices leaving with the piece, D: bone index for the rest of the piece's vertices,
-             X: bone index that stays (takes weights of leaving bones on this side), cand: Set of bone indices that may
-             be split, seed: Set of bone indices to grow the piece from } */
-  function slice(P0, N, spec) {
+  /* Two steps. classify(): which vertices of each candidate body lie on each side of the blade plane.
+     cut(): split every chosen body's skin along the plane.
+       entries: [{ bones: Set of bone indices that move with that body, keep: +1/-1 (side that keeps those bones),
+                   spare: bone index the other half is re-skinned to }]
+       sideOf: Map bone index -> +1/-1 for bones of bodies that were not cut (which side they ended up attached to) */
+  let C = null;
+  const wOf = (sw, i) => [sw.getX(i), sw.getY(i), sw.getZ(i), sw.getW(i)];
+  const iOf = (si, i) => [si.getX(i), si.getY(i), si.getZ(i), si.getW(i)];
+  function classify(P0, N, cands) {
     model.updateMatrixWorld(true); skin.skeleton.update();
     const attrs = geo.attributes, n = attrs.position.count, si = attrs.skinIndex, sw = attrs.skinWeight;
-    const dist = new Float32Array(n).fill(NaN), W = new Float32Array(n * 3), dom = new Int32Array(n);
+    const owner = new Map(); cands.forEach((c, k) => { for (const b of c.bones) owner.set(b, k); });
+    const dist = new Float32Array(n).fill(NaN), W = new Float32Array(n * 3), home = new Int16Array(n).fill(-1);
+    const st = cands.map(() => ({ pos: 0, neg: 0, cp: new V3(), cn: new V3(), ep: 0, en: 0 }));
     for (let i = 0; i < n; i++) {
-      let best = 0, bw = -1;
-      for (let k = 0; k < 4; k++) { const w = [sw.getX(i), sw.getY(i), sw.getZ(i), sw.getW(i)][k], b = [si.getX(i), si.getY(i), si.getZ(i), si.getW(i)][k]; if (w > bw) { bw = w; best = b; } }
-      dom[i] = best;
-      let any = false;
-      for (let k = 0; k < 4; k++) if ([sw.getX(i), sw.getY(i), sw.getZ(i), sw.getW(i)][k] > 0 && spec.cand.has([si.getX(i), si.getY(i), si.getZ(i), si.getW(i)][k])) any = true;
-      if (!any) continue;
+      const ws = wOf(sw, i), bs = iOf(si, i);
+      let best = -1, bw = 0;
+      for (let k = 0; k < 4; k++) if (ws[k] > 0 && owner.has(bs[k]) && ws[k] > bw) { bw = ws[k]; best = owner.get(bs[k]); }
+      if (best < 0) continue;
+      home[i] = best;
       skin.boneTransform(i, t3); t3.applyMatrix4(skin.matrixWorld);
       W[i * 3] = t3.x; W[i * 3 + 1] = t3.y; W[i * 3 + 2] = t3.z;
-      dist[i] = (t3.x - P0.x) * N.x + (t3.y - P0.y) * N.y + (t3.z - P0.z) * N.z;
+      const d = dist[i] = (t3.x - P0.x) * N.x + (t3.y - P0.y) * N.y + (t3.z - P0.z) * N.z;
+      if (bw < .5) continue;
+      const S = st[best];
+      if (d > 0) { S.pos++; S.cp.add(t3); } else { S.neg++; S.cn.add(t3); }
     }
-    // adjacency over the current skin triangles
-    const adj = new Map(); const link = (a, b) => { let s = adj.get(a); if (!s) adj.set(a, s = []); s.push(b); };
-    for (let i = 0; i < skinTris.length; i += 3) { const a = skinTris[i], b = skinTris[i + 1], c = skinTris[i + 2]; link(a, b); link(a, c); link(b, a); link(b, c); link(c, a); link(c, b); }
-    // grow the piece from its own bones on the far side
-    const inD = new Uint8Array(n), q = [];
-    for (let i = 0; i < n; i++) if (dist[i] > 0 && spec.seed.has(dom[i]) && adj.has(i)) { inD[i] = 1; q.push(i); }
-    if (!q.length) return null;
-    const grow = spec.grow || spec.cand;
-    const nb = spec.near, nr2 = nb ? nb.r * nb.r : 0;
-    const ok = j => grow.has(dom[j]) || (nb && nb.bones.has(dom[j]) && (W[j * 3] - P0.x) ** 2 + (W[j * 3 + 1] - P0.y) ** 2 + (W[j * 3 + 2] - P0.z) ** 2 < nr2);
-    while (q.length) { const i = q.pop(); for (const j of adj.get(i) || []) if (!inD[j] && dist[j] > 0 && ok(j)) { inD[j] = 1; q.push(j); } }
+    for (const S of st) { if (S.pos) S.cp.divideScalar(S.pos); if (S.neg) S.cn.divideScalar(S.neg); }
+    // extent of each half around its centroid
+    for (let i = 0; i < n; i++) {
+      if (home[i] < 0) continue; const S = st[home[i]];
+      t3.set(W[i * 3], W[i * 3 + 1], W[i * 3 + 2]);
+      if (dist[i] > 0) S.ep = Math.max(S.ep, t3.distanceTo(S.cp)); else S.en = Math.max(S.en, t3.distanceTo(S.cn));
+    }
+    C = { P0: P0.clone(), N: N.clone(), dist, W, home, n, owner };
+    return st;
+  }
 
-    // new vertex storage
-    const names = Object.keys(attrs), add = {}; for (const k of names) add[k] = [];
+  function cut(entries, sideOf) {
+    const { P0, N, dist, W, n } = C;
+    const attrs = geo.attributes, names = Object.keys(attrs);
+    const ent = new Map(); entries.forEach(e => { for (const b of e.bones) ent.set(b, e); });
+    // the side of every region vertex, and where new vertices go
+    const add = {}; for (const k of names) add[k] = [];
     let count = n;
+    const sideArr = [];   // side of new vertices
+    const srcArr = [];
     const newVert = (u, w, t, side) => {
+      const src = (dist[u] > 0 ? 1 : -1) === side ? u : w;
+      srcArr.push(src);
       for (const k of names) {
         const a = attrs[k], sz = a.itemSize, arr = a.array;
-        if (k === 'skinIndex' || k === 'skinWeight') { const src = side ? (inD[u] ? u : w) : (inD[u] ? w : u); for (let c = 0; c < sz; c++) add[k].push(arr[src * sz + c]); }
+        if (k === 'skinIndex' || k === 'skinWeight') for (let c = 0; c < sz; c++) add[k].push(arr[src * sz + c]);
         else for (let c = 0; c < sz; c++) add[k].push(arr[u * sz + c] + (arr[w * sz + c] - arr[u * sz + c]) * t);
       }
+      sideArr.push(side);
       return count++;
     };
-    const edgeCache = new Map(), segs = [], wp = [];
+    // region 1: weighted to a body being cut. 2: skin of a neighbouring body that ends up on the wrong side of the blade
+    // (it goes with the cut piece instead of stretching across the gap). 3: right-side neighbours (only split, not moved)
+    const regionV = new Uint8Array(n), homeE = new Int16Array(n).fill(-1), entList = entries;
+    const si0 = attrs.skinIndex, sw0 = attrs.skinWeight;
+    const domBone = i => { const ws = wOf(sw0, i), bs = iOf(si0, i); let b = bs[0], w = -1; for (let k = 0; k < 4; k++) if (ws[k] > w) { w = ws[k]; b = bs[k]; } return b; };
+    for (let i = 0; i < n; i++) if (!isNaN(dist[i])) {
+      const ws = wOf(sw0, i), bs = iOf(si0, i); let bw = 0;
+      for (let k = 0; k < 4; k++) if (ws[k] > 0 && ent.has(bs[k]) && ws[k] > bw) { bw = ws[k]; regionV[i] = 1; homeE[i] = entList.indexOf(ent.get(bs[k])); }
+    }
+    {
+      const nbs = new Map(); const link = (a, b) => { let l = nbs.get(a); if (!l) nbs.set(a, l = []); l.push(b); };
+      for (let i = 0; i < skinTris.length; i += 3) { const a = skinTris[i], b = skinTris[i + 1], c = skinTris[i + 2]; link(a, b); link(a, c); link(b, a); link(b, c); link(c, a); link(c, b); }
+      let q = []; for (let i = 0; i < n; i++) if (regionV[i] === 1) q.push(i);
+      let budget = 6000;
+      for (let depth = 0; depth < 4 && q.length && budget > 0; depth++) {
+       const next = [];
+       for (const i of q) {
+        for (const j of nbs.get(i) || []) {
+          if (regionV[j]) continue;
+          if (isNaN(dist[j])) { skin.boneTransform(j, t3); t3.applyMatrix4(skin.matrixWorld); W[j * 3] = t3.x; W[j * 3 + 1] = t3.y; W[j * 3 + 2] = t3.z; dist[j] = (t3.x - P0.x) * N.x + (t3.y - P0.y) * N.y + (t3.z - P0.z) * N.z; budget--; }
+          const sb = sideOf.get(domBone(j)), side = dist[j] > 0 ? 1 : -1;
+          homeE[j] = homeE[i];
+          if (sb && sb !== side && depth < 3) { regionV[j] = 2; next.push(j); } else regionV[j] = 3;
+        }
+       }
+       q = next;
+      }
+    }
+    const inRegion = i => regionV[i] > 0 && !isNaN(dist[i]);
+    const edgeCache = new Map(), segs = [];
     const cutEdge = (u, w) => {
       const key = u < w ? u * 1e6 + w : w * 1e6 + u;
-      let e = edgeCache.get(key);
-      if (e) return e;
-      let t = .5;
-      if (!isNaN(dist[u]) && !isNaN(dist[w]) && dist[u] !== dist[w]) t = Math.min(.98, Math.max(.02, dist[u] / (dist[u] - dist[w])));
-      const p = [], d = [];
-      e = { p: newVert(u, w, t, 0), d: newVert(u, w, t, 1) };
-      const pu = isNaN(dist[u]) ? null : [W[u * 3], W[u * 3 + 1], W[u * 3 + 2]], pw = isNaN(dist[w]) ? null : [W[w * 3], W[w * 3 + 1], W[w * 3 + 2]];
-      e.plane = !!(pu && pw) && (dist[u] > 0) !== (dist[w] > 0);
-      e.w = pu && pw ? new V3(pu[0] + (pw[0] - pu[0]) * t, pu[1] + (pw[1] - pu[1]) * t, pu[2] + (pw[2] - pu[2]) * t) : null;
+      let e = edgeCache.get(key); if (e) return e;
+      const t = Math.min(.999, Math.max(.001, dist[u] / (dist[u] - dist[w])));
+      e = { pos: newVert(u, w, t, 1), neg: newVert(u, w, t, -1), w: new V3(W[u * 3] + (W[w * 3] - W[u * 3]) * t, W[u * 3 + 1] + (W[w * 3 + 1] - W[u * 3 + 1]) * t, W[u * 3 + 2] + (W[w * 3 + 2] - W[u * 3 + 2]) * t) };
       edgeCache.set(key, e); return e;
     };
-    const out = [];
+    const out = [], sgn = i => dist[i] > 0 ? 1 : -1;
     for (let i = 0; i < skinTris.length; i += 3) {
-      const tri = [skinTris[i], skinTris[i + 1], skinTris[i + 2]], m = inD[tri[0]] + inD[tri[1]] + inD[tri[2]];
-      if (m === 0 || m === 3) { out.push(tri[0], tri[1], tri[2]); continue; }
-      // rotate so the odd one out is first, keeping the winding
-      const oddSide = m === 1 ? 1 : 0;
-      let r = 0; while (inD[tri[r]] !== oddSide) r++;
-      const o = tri[r], p = tri[(r + 1) % 3], qv = tri[(r + 2) % 3];
-      const eop = cutEdge(o, p), eoq = cutEdge(o, qv);
-      const oo = oddSide ? 'd' : 'p', ot = oddSide ? 'p' : 'd';
+      const tri = [skinTris[i], skinTris[i + 1], skinTris[i + 2]];
+      if (!(inRegion(tri[0]) && inRegion(tri[1]) && inRegion(tri[2]))) { out.push(...tri); continue; }
+      const m = (dist[tri[0]] > 0) + (dist[tri[1]] > 0) + (dist[tri[2]] > 0);
+      if (m === 0 || m === 3) { out.push(...tri); continue; }
+      const odd = m === 1 ? 1 : -1;
+      let r = 0; while (sgn(tri[r]) !== odd) r++;
+      const o = tri[r], p = tri[(r + 1) % 3], q = tri[(r + 2) % 3];
+      const eop = cutEdge(o, p), eoq = cutEdge(o, q);
+      const oo = odd > 0 ? 'pos' : 'neg', ot = odd > 0 ? 'neg' : 'pos';
       out.push(o, eop[oo], eoq[oo]);
-      out.push(p, qv, eoq[ot], p, eoq[ot], eop[ot]);
-      if (eop.plane && eoq.plane) segs.push([eop, eoq]);
+      out.push(p, q, eoq[ot], p, eoq[ot], eop[ot]);
+      segs.push([eop, eoq]);
     }
-    // re-skin
-    const nCount = count, SI = new Float32Array(nCount * 4), SW = new Float32Array(nCount * 4);
-    const take = (k, arr) => { const a = attrs[k].array; arr.set(a); arr.set(add[k], a.length); };
-    take('skinIndex', SI); take('skinWeight', SW);
-    const distal = new Uint8Array(nCount); distal.set(inD);
-    for (const e of edgeCache.values()) distal[e.d] = 1;
-    const prox = new Uint8Array(nCount);
-    for (let i = 0; i < n; i++) if (!inD[i] && !isNaN(dist[i])) prox[i] = 1;
-    for (const e of edgeCache.values()) prox[e.p] = 1;
-    function reskin(i, toward, keep) {
-      for (let k = 0; k < 4; k++) { const b = SI[i * 4 + k]; if (SW[i * 4 + k] > 0 && keep(b) === false) SI[i * 4 + k] = toward; }
+    // re-skin: the half that doesn't keep a body's bones moves to its spare bone
+    const total0 = count, SI = new Float32Array(total0 * 4), SW = new Float32Array(total0 * 4);
+    SI.set(attrs.skinIndex.array); SI.set(add.skinIndex, n * 4); SW.set(attrs.skinWeight.array); SW.set(add.skinWeight, n * 4);
+    const homeBone = (i, side) => {   // the bone a stray weight on this vertex should move to
+      let best = null, bw = 0;
+      for (let k = 0; k < 4; k++) { const e = ent.get(SI[i * 4 + k]); if (e && SW[i * 4 + k] > bw) { bw = SW[i * 4 + k]; best = e; } }
+      return best ? (side === best.keep ? best.main : best.spare) : null;
+    };
+    for (let i = 0; i < total0; i++) {
+      const src = i < n ? i : srcArr[i - n], type = regionV[src];
+      const side = i < n ? (type ? sgn(i) : 0) : sideArr[i - n];
+      if (!side || type === 3) continue;
+      if (type === 2) {   // neighbour skin on the wrong side: follows the cut piece on its side
+        const E = entList[homeE[src]]; if (!E) continue;
+        const to = side === E.keep ? E.main : E.spare;
+        for (let k = 0; k < 4; k++) if (SW[i * 4 + k] > 0) SI[i * 4 + k] = to;
+        continue;
+      }
+      const h = homeBone(i, side);
+      for (let k = 0; k < 4; k++) {
+        if (SW[i * 4 + k] <= 0) continue;
+        const b = SI[i * 4 + k], e = ent.get(b);
+        if (e) { if (side !== e.keep) SI[i * 4 + k] = e.spare; }
+        else { const sb = sideOf.get(b); if (sb && sb !== side && h != null) SI[i * 4 + k] = h; }
+      }
     }
-    for (let i = 0; i < nCount; i++) {
-      if (distal[i]) reskin(i, spec.D, b => spec.S.has(b));
-      else if (prox[i]) reskin(i, spec.X, b => !spec.S.has(b) && b !== spec.D);
-    }
-    // caps: one fan per side, from the centre of the cut
-    const capAdd = { pos: [], nor: [], uv: [], si: [], sw: [] };
-    let capBase = nCount;
-    // separate loops (a cut can cross the body in more than one place): one cap per loop
+    // caps, one per loop of the cut, on both sides
+    const posOf = i => i < n ? [attrs.position.array[i * 3], attrs.position.array[i * 3 + 1], attrs.position.array[i * 3 + 2]] : add.position.slice((i - n) * 3, (i - n) * 3 + 3);
     const par = new Map(); const find = x => { while (par.get(x) !== x) { par.set(x, par.get(par.get(x))); x = par.get(x); } return x; };
     for (const [a, b] of segs) { for (const e of [a, b]) if (!par.has(e)) par.set(e, e); par.set(find(a), find(b)); }
     const loops = new Map(); for (const sg of segs) { const r = find(sg[0]); if (!loops.has(r)) loops.set(r, []); loops.get(r).push(sg); }
-    let center = null, radius = 0, best = 0;
+    const cap = { pos: [], nor: [], uv: [], si: [], sw: [] }; let capBase = total0;
+    const U = Math.abs(N.y) < .9 ? new V3(0, 1, 0).cross(N).normalize() : new V3(1, 0, 0).cross(N).normalize(), Vv = N.clone().cross(U);
+    const result = [];
     for (const L of loops.values()) {
       if (L.length < 4) continue;
-      const pts = L.flatMap(s => [s[0].w, s[1].w]).filter(Boolean);
-      const c = pts.reduce((a, b) => a.add(b), new V3()).divideScalar(pts.length);
-      let r = 0; for (const p of pts) r = Math.max(r, p.distanceTo(c));
-      if (L.length > best) { best = L.length; center = c; radius = r; }
-      buildCap(L, c, r);
-    }
-    function buildCap(segs, center, radius) {
-    const cutPts = segs.flatMap(s => [s[0].w, s[1].w]).filter(Boolean);
-    if (cutPts.length >= 6) {
-      center = cutPts.reduce((a, b) => a.add(b), new V3()).divideScalar(cutPts.length);
-      for (const p of cutPts) radius = Math.max(radius, p.distanceTo(center));
-      const U = Math.abs(N.y) < .9 ? new V3(0, 1, 0).cross(N).normalize() : new V3(1, 0, 0).cross(N).normalize(), Vv = N.clone().cross(U);
-      // bind-space normal: undo the current skinning of the side that stays
-      const Mx = new M4().copy(skin.matrixWorld).multiply(skin.bindMatrixInverse).multiply(boneMatrix(spec.X)).multiply(skin.bindMatrix);
-      const nb = N.clone().applyMatrix3(M3.setFromMatrix4(Mx).invert()).normalize();
-      const P = attrs.position.array, posAll = (i) => i < n ? [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]] : add.position.slice((i - n) * 3, (i - n) * 3 + 3);
-      const bindCenter = [0, 0, 0]; let nc = 0;
-      for (const s of segs) for (const e of s) { const b = posAll(e.p); bindCenter[0] += b[0]; bindCenter[1] += b[1]; bindCenter[2] += b[2]; nc++; }
-      for (let k = 0; k < 3; k++) bindCenter[k] /= nc;
-      const pushV = (bpos, wpos, side, srcIdx, sign) => {
-        capAdd.pos.push(...bpos); capAdd.nor.push(nb.x * sign, nb.y * sign, nb.z * sign);
-        const d = wpos ? wpos.clone().sub(center) : new V3();
-        capAdd.uv.push(.5 + d.dot(U) / (radius * 2.05), .5 + d.dot(Vv) / (radius * 2.05));
-        for (let k = 0; k < 4; k++) { capAdd.si.push(SI[srcIdx * 4 + k]); capAdd.sw.push(SW[srcIdx * 4 + k]); }
-        return capBase++;
-      };
-      for (const side of [0, 1]) {
-        const sign = side ? -1 : 1, key = side ? 'd' : 'p';
-        const anyIdx = segs[0][0][key];
-        const c = pushV(bindCenter, center, side, anyIdx, sign);
-        for (const [a, b] of segs) {
-          if (!a.w || !b.w) continue;
-          const ia = pushV(posAll(a[key]), a.w, side, a[key], sign), ib = pushV(posAll(b[key]), b.w, side, b[key], sign);
+      const pts = L.flatMap(s => [s[0].w, s[1].w]);
+      const center = pts.reduce((a, b) => a.add(b), new V3()).divideScalar(pts.length);
+      let radius = 0; for (const p of pts) radius = Math.max(radius, p.distanceTo(center));
+      result.push({ center, radius });
+      for (const side of [1, -1]) {
+        const key = side > 0 ? 'pos' : 'neg', sign = -side;   // each face looks out of its own half
+        // bind-space normal through the main bone of this side (all halves still coincide right now)
+        let db = SI[L[0][0][key] * 4]; { let bw = -1; for (let k = 0; k < 4; k++) if (SW[L[0][0][key] * 4 + k] > bw) { bw = SW[L[0][0][key] * 4 + k]; db = SI[L[0][0][key] * 4 + k]; } }
+        const Mx = new M4().copy(skin.matrixWorld).multiply(skin.bindMatrixInverse).multiply(boneMatrix(db)).multiply(skin.bindMatrix);
+        const nb = N.clone().applyMatrix3(M3.setFromMatrix4(Mx).invert()).normalize().multiplyScalar(sign);
+        const bc = [0, 0, 0]; let nc = 0;
+        for (const s of L) for (const e of s) { const b = posOf(e[key]); bc[0] += b[0]; bc[1] += b[1]; bc[2] += b[2]; nc++; }
+        bc[0] /= nc; bc[1] /= nc; bc[2] /= nc;
+        const pushV = (bpos, wpos, src) => {
+          cap.pos.push(...bpos); cap.nor.push(nb.x, nb.y, nb.z);
+          const d = wpos.clone().sub(center);
+          cap.uv.push(.5 + d.dot(U) / (radius * 2.05), .5 + d.dot(Vv) / (radius * 2.05));
+          for (let k = 0; k < 4; k++) { cap.si.push(SI[src * 4 + k]); cap.sw.push(SW[src * 4 + k]); }
+          return capBase++;
+        };
+        const c = pushV(bc, center, L[0][0][key]);
+        for (const [a, b] of L) {
+          const ia = pushV(posOf(a[key]), a.w, a[key]), ib = pushV(posOf(b[key]), b.w, b[key]);
           const f = a.w.clone().sub(center).cross(b.w.clone().sub(center)).dot(N) * sign;
           if (f >= 0) capTris.push(c, ia, ib); else capTris.push(c, ib, ia);
         }
       }
     }
-    }
-    // build the new geometry
+    // new geometry
     const total = capBase, g2 = new THREE.BufferGeometry();
     for (const k of names) {
       const a = attrs[k], sz = a.itemSize, arr = new (a.array.constructor)(total * sz);
       arr.set(a.array); arr.set(add[k], a.array.length);
-      if (k === 'skinIndex') { for (let i = 0; i < nCount * 4; i++) arr[i] = SI[i]; arr.set(capAdd.si, nCount * 4); }
-      else if (k === 'skinWeight') { for (let i = 0; i < nCount * 4; i++) arr[i] = SW[i]; arr.set(capAdd.sw, nCount * 4); }
-      else if (k === 'position') arr.set(capAdd.pos, nCount * 3);
-      else if (k === 'normal') arr.set(capAdd.nor, nCount * 3);
-      else if (k === 'uv') arr.set(capAdd.uv, nCount * 2);
+      if (k === 'skinIndex') { for (let i = 0; i < total0 * 4; i++) arr[i] = SI[i]; arr.set(cap.si, total0 * 4); }
+      else if (k === 'skinWeight') { for (let i = 0; i < total0 * 4; i++) arr[i] = SW[i]; arr.set(cap.sw, total0 * 4); }
+      else if (k === 'position') arr.set(cap.pos, total0 * 3);
+      else if (k === 'normal') arr.set(cap.nor, total0 * 3);
+      else if (k === 'uv') arr.set(cap.uv, total0 * 2);
       g2.setAttribute(k, new THREE.BufferAttribute(arr, sz, a.normalized));
     }
     g2.setIndex(new THREE.BufferAttribute(new Uint32Array(out.concat(capTris)), 1));
@@ -210,7 +250,8 @@ function makeSlicer(model, skin) {
     g2.addGroup(0, out.length, 0); g2.addGroup(out.length, capTris.length, 1);
     g2.boundingSphere = new THREE.Sphere(new V3(), 1e3);
     const old = geo; geo = g2; skin.geometry = g2; if (old !== original) old.dispose();
-    return { center, radius, verts: inD.reduce((a, b) => a + b, 0), caps: capTris.length / 3, segs: segs.length };
+    C = null;
+    return { loops: result, segs: segs.length, caps: capTris.length / 3 };
   }
 
   function spare() { const s = SPARE.find(s => !s.used); if (s) s.used = true; return s; }
@@ -227,5 +268,5 @@ function makeSlicer(model, skin) {
     geo.boundingSphere = new THREE.Sphere(new V3(), 1e3); geo.boundingBox = null;
     for (const s of SPARE) { s.used = false; s.T0inv = null; s.bone.matrix.identity(); }
   }
-  return { slice, spare, driveSpare, reset, boneIndex, SPARE, get geometry() { return geo; } };
+  return { classify, cut, spare, driveSpare, reset, boneIndex, SPARE, get geometry() { return geo; } };
 }
