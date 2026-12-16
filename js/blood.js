@@ -1,9 +1,10 @@
-/* Blood, ported from Blacktop Knuckles (scripts/blood3d.js):
-   glossy teardrop drops, painted splats and pools, raised beads that dry dark, splash crowns. */
-function makeBlood(renderer, scene, ROOM) {
+/* Blood in the room, ported from Blacktop Knuckles (scripts/blood3d.js): glossy teardrop drops,
+   splats with a wet sheen, raised beads that dry dark, splash crowns.
+   Added here: blood on the walls, which runs down them in drips, and spreading pools. */
+function makeBlood(renderer, scene, ROOM, sfx) {
   const V3 = THREE.Vector3, rnd = (a, b) => a + Math.random() * (b - a), clamp = THREE.MathUtils.clamp;
+  const WALL_H = 4;
 
-  // reflections: a small painted room, so wet blood catches light
   let ENV = null;
   {
     const c = document.createElement('canvas'); c.width = 512; c.height = 256;
@@ -18,43 +19,99 @@ function makeBlood(renderer, scene, ROOM) {
   }
   const wetMat = o => new THREE.MeshStandardMaterial(Object.assign({ roughness: .12, metalness: 0, envMap: ENV, envMapIntensity: .9 }, o));
 
-  // ---- painted floor blood
-  const RES = 2048, SIZE = ROOM * 2;
-  const cv = document.createElement('canvas'); cv.width = cv.height = RES;
-  const g = cv.getContext('2d');
-  const tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding;
-  const film = new THREE.Mesh(new THREE.PlaneGeometry(SIZE, SIZE),
-    wetMat({ map: tex, transparent: true, depthWrite: false, roughness: .2, envMapIntensity: .55, polygonOffset: true, polygonOffsetFactor: -2 }));
-  film.rotation.x = -Math.PI / 2; film.position.y = .002; film.receiveShadow = true; scene.add(film);
-  let paintDirty = false, paintT = 0;
-  function paint(x, z, r, dx, dz, e, alpha) {
-    const k = RES / SIZE, px = (x + ROOM) * k, py = (z + ROOM) * k, pr = Math.max(1.2, r * k);
-    g.save(); g.translate(px, py); g.rotate(Math.atan2(dz, dx)); g.scale(e, 1);
-    g.fillStyle = `rgba(${105 + Math.random() * 35 | 0},${4 + Math.random() * 8 | 0},8,${alpha})`;
+  /* ---------- painted surfaces: the floor and the four walls ---------- */
+  const SURF = [];
+  function surface(w, h, px, pos, rotY, rotX) {
+    const cv = document.createElement('canvas'); cv.width = Math.round(w * px); cv.height = Math.round(h * px);
+    const g = cv.getContext('2d');
+    const tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding; tex.anisotropy = 4;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
+      wetMat({ map: tex, transparent: true, depthWrite: false, roughness: .62, envMap: null, polygonOffset: true, polygonOffsetFactor: -2 }));
+    mesh.position.copy(pos); mesh.rotation.set(rotX || 0, rotY || 0, 0, 'YXZ'); mesh.receiveShadow = true; mesh.renderOrder = 1;
+    scene.add(mesh);
+    const s = { cv, g, tex, w, h, px, dirty: false, t: 0 };
+    SURF.push(s);
+    return s;
+  }
+  const floor = surface(ROOM * 2, ROOM * 2, 200, new V3(0, .002, 0), 0, -Math.PI / 2);
+  floor.uv = p => [(p.x + ROOM) * floor.px, (p.z + ROOM) * floor.px];
+  const walls = [];
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2, n = new V3(Math.sin(a), 0, Math.cos(a)), ax = new V3(Math.cos(a), 0, -Math.sin(a));
+    const s = surface(ROOM * 2, WALL_H, 100, n.clone().multiplyScalar(-ROOM + .003).setY(WALL_H / 2), a);
+    s.n = n; s.ax = ax;
+    s.uv = p => [(p.dot(ax) + ROOM) * s.px, (WALL_H - p.y) * s.px];
+    walls.push(s);
+  }
+  const lim = ROOM - .006;
+  const wallOf = p => p.z < -lim ? walls[0] : p.x < -lim ? walls[1] : p.z > lim ? walls[2] : p.x > lim ? walls[3] : null;
+
+  function blob(s, u, v, r, ang, e, alpha, dark) {
+    const g = s.g;
+    g.save(); g.translate(u, v); g.rotate(ang); g.scale(e, 1);
+    const c = dark ? `rgba(${70 + Math.random() * 20 | 0},2,5,${alpha})` : `rgba(${108 + Math.random() * 34 | 0},${3 + Math.random() * 7 | 0},8,${alpha})`;
+    g.fillStyle = c;
     g.beginPath();
-    for (let i = 0; i <= 18; i++) {
-      const a = i / 18 * Math.PI * 2, rr = pr * (1 + .13 * Math.sin(a * 5 + px) + .09 * Math.sin(a * 9 + py));
+    for (let i = 0; i <= 20; i++) {
+      const a = i / 20 * Math.PI * 2, rr = r * (1 + .13 * Math.sin(a * 5 + u) + .09 * Math.sin(a * 9 + v));
       g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * rr, Math.sin(a) * rr);
     }
-    g.fill(); g.restore(); paintDirty = true;
+    g.fill(); g.restore(); s.dirty = true;
+  }
+  function paint(s, p, r, dir, e, alpha) {
+    const [u, v] = s.uv(p);
+    let ang = 0;
+    if (dir) { const [u2, v2] = s.uv(p.clone().add(dir)); ang = Math.atan2(v2 - v, u2 - u); }
+    blob(s, u, v, Math.max(1, r * s.px), ang, e, alpha);
+    // satellite spatter in the direction of travel
+    if (e > 1.4 && r > .006) for (let i = 0; i < 3; i++) {
+      const d = r * s.px * rnd(1.4, 3.2) * e;
+      blob(s, u + Math.cos(ang) * d + rnd(-2, 2), v + Math.sin(ang) * d + rnd(-2, 2), r * s.px * rnd(.12, .3), ang, 1.4, alpha);
+    }
+  }
+  function pool(x, z, r) {
+    const s = floor, [u, v] = s.uv(new V3(x, 0, z)), R = r * s.px;
+    const g = s.g, gr = g.createRadialGradient(u, v, 0, u, v, R);
+    gr.addColorStop(0, 'rgba(78,2,6,.55)'); gr.addColorStop(.7, 'rgba(96,3,8,.4)'); gr.addColorStop(1, 'rgba(110,4,9,0)');
+    g.fillStyle = gr; g.beginPath(); g.arc(u, v, R, 0, Math.PI * 2); g.fill(); s.dirty = true;
   }
 
-  // ---- flying drops: teardrop, head forward
+  /* ---------- drips running down the walls ---------- */
+  const RUNS = [];
+  function run(s, p, vol) {
+    if (RUNS.length > 80) return;
+    const [u, v] = s.uv(p);
+    RUNS.push({ s, u, v, vol, sp: rnd(.05, .11), w: rnd(1.8, 3.4) });
+  }
+  function updateRuns(dt) {
+    for (let i = RUNS.length - 1; i >= 0; i--) {
+      const r = RUNS[i], g = r.s.g;
+      const sp = r.sp * Math.min(1, r.vol * 2.2 + .15);
+      const v0 = r.v; r.v += sp * dt * r.s.px; r.vol -= sp * dt * 1.1;
+      r.u += rnd(-.15, .15);
+      const w = r.w * (.55 + .45 * Math.min(1, r.vol * 3));
+      g.strokeStyle = 'rgba(104,4,9,.92)'; g.lineWidth = w; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(r.u, v0); g.lineTo(r.u, r.v); g.stroke();
+      if (r.vol <= 0) { blob(r.s, r.u, r.v + w * .3, w * .85, Math.PI / 2, 1.3, .95); }   // the bead at the end of the run
+      r.s.dirty = true;
+      if (r.vol <= 0 || r.v >= r.s.h * r.s.px - 1) { RUNS[i] = RUNS[RUNS.length - 1]; RUNS.pop(); }
+    }
+  }
+
+  /* ---------- flying drops ---------- */
   const pts = [];
   for (let i = 0; i <= 12; i++) {
     const th = i / 12 * Math.PI;
     pts.push(new THREE.Vector2(Math.sin(th) * (.62 + .38 * (1 - Math.cos(th)) / 2), -Math.cos(th)));
   }
   const tear = new THREE.LatheGeometry(pts, 8); tear.computeVertexNormals();
-  const MAXP = 1400;
-  const INST = new THREE.InstancedMesh(tear, wetMat({ color: 0x8d0710, emissive: 0x160000 }), MAXP);
+  const MAXP = 1600;
+  const INST = new THREE.InstancedMesh(tear, wetMat({ color: 0x8d0710, emissive: 0x1c0000, roughness: .28, envMapIntensity: .25 }), MAXP);
   INST.frustumCulled = false; INST.count = 0; scene.add(INST);
   const PT = [];
-  function emit(p, v, r) {
-    if (PT.length < MAXP) PT.push({ p: p.clone(), v: v.clone(), r, t: 0 });
-  }
+  function emit(p, v, r) { if (PT.length < MAXP) PT.push({ p: p.clone(), v: v.clone(), r, t: 0 }); }
 
-  // ---- beads
+  /* ---------- beads on the floor ---------- */
   const bg = new THREE.SphereGeometry(1, 14, 6, 0, Math.PI * 2, 0, Math.PI / 2);
   {
     const p = bg.attributes.position;
@@ -65,9 +122,8 @@ function makeBlood(renderer, scene, ROOM) {
     bg.computeVertexNormals();
   }
   const MAXB = 500;
-  const BI = new THREE.InstancedMesh(bg, wetMat({ color: 0xffffff, roughness: .1 }), MAXB);
+  const BI = new THREE.InstancedMesh(bg, new THREE.MeshStandardMaterial({ color: 0x6c0610, roughness: .3, metalness: 0 }), MAXB);
   BI.frustumCulled = false; BI.count = 0;
-  BI.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAXB * 3), 3);
   scene.add(BI);
   const BEADS = []; let bi = 0, beadT = 0, beadDirty = false;
   const FRESH = new THREE.Color(0x960a14), DRY = new THREE.Color(0x340306), CB = new THREE.Color();
@@ -78,19 +134,28 @@ function makeBlood(renderer, scene, ROOM) {
   }
 
   const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new V3(), P = new V3(), UP = new V3(0, 1, 0), D = new V3();
+  let tick = 0;
   function update(dt) {
     let n = 0;
+    tick = Math.max(0, tick - dt);
     for (let i = PT.length - 1; i >= 0; i--) {
       const q = PT[i];
-      q.v.y -= 9.82 * dt; q.v.multiplyScalar(1 - .35 * dt); q.p.addScaledVector(q.v, dt); q.t += dt;
+      q.v.y -= 9.82 * dt; q.v.multiplyScalar(1 - .3 * dt); q.p.addScaledVector(q.v, dt); q.t += dt;
       let dead = q.t > 6;
-      for (const ax of ['x', 'z']) if (Math.abs(q.p[ax]) > ROOM - .02) { q.p[ax] = Math.sign(q.p[ax]) * (ROOM - .02); q.v[ax] *= -.05; }
-      if (q.p.y <= .003) {
+      const w = wallOf(q.p);
+      if (w && q.p.y > 0) {
+        dead = true;
+        const vn = Math.max(.05, -q.v.dot(w.n)), sp = q.v.length(), e = clamp(sp / vn, 1, 4);
+        q.p.clampScalar(-lim, lim);
+        paint(w, q.p, q.r * rnd(3, 5), q.v.clone().addScaledVector(w.n, vn), e, rnd(.75, .95));
+        if (q.r > .004 && Math.random() < .35) run(w, q.p, q.r * rnd(30, 70));
+      } else if (q.p.y <= .003) {
         dead = true;
         const sp = q.v.length(), vn = Math.max(.04, -q.v.y), e = clamp(sp / vn, 1, 4);
         const hl = Math.hypot(q.v.x, q.v.z), dx = hl > 1e-4 ? q.v.x / hl : 1, dz = hl > 1e-4 ? q.v.z / hl : 0;
-        paint(q.p.x, q.p.z, q.r * rnd(3.2, 5.5), dx, dz, e, rnd(.7, .95));
+        paint(floor, q.p, q.r * rnd(3.2, 5.5), new V3(dx, 0, dz), e, rnd(.7, .95));
         if (q.r > .0042 && Math.random() < .6) bead(q.p.x, q.p.z, dx, dz, q.r * rnd(1.2, 2), e);
+        if (q.r > .0045 && tick <= 0) { sfx.drip(vn); tick = .07; }
         if (q.r > .006 && vn > 2.6 && PT.length < MAXP - 40) {   // splash crown
           const k = Math.min(6, 2 + Math.round((vn - 2.6) * 1.2));
           for (let j = 0; j < k; j++) {
@@ -109,6 +174,7 @@ function makeBlood(renderer, scene, ROOM) {
       INST.setMatrixAt(n++, M.compose(q.p, Q, S));
     }
     INST.count = n; INST.instanceMatrix.needsUpdate = true;
+    updateRuns(dt);
 
     beadT += dt;
     if (beadDirty || beadT > .5) {
@@ -117,27 +183,26 @@ function makeBlood(renderer, scene, ROOM) {
         b.t += beadT;
         const dry = clamp(b.t / 90, 0, 1);
         Q.setFromAxisAngle(UP, b.a);
-        BI.setMatrixAt(m, M.compose(P.set(b.x, .003, b.z), Q, S.set(b.rx, b.h * (1 - .7 * dry), b.rz)));
-        BI.setColorAt(m, CB.copy(FRESH).lerp(DRY, dry));
+        BI.setMatrixAt(m, M.compose(P.set(b.x, .003, b.z), Q, S.set(b.rx * (1 + .25 * dry), b.h * (1 - .75 * dry), b.rz * (1 + .25 * dry))));
         m++;
       }
-      BI.count = m; BI.instanceMatrix.needsUpdate = true; BI.instanceColor.needsUpdate = true;
+      BI.count = m; BI.instanceMatrix.needsUpdate = true;
       beadT = 0; beadDirty = false;
     }
-    paintT += dt;
-    if (paintDirty && paintT > .07) { tex.needsUpdate = true; paintDirty = false; paintT = 0; }
+    for (const s of SURF) { s.t += dt; if (s.dirty && s.t > .06) { s.tex.needsUpdate = true; s.dirty = false; s.t = 0; } }
   }
 
-  function burst(p, dir, amount) {
+  // a spray: amount drops thrown along dir, speed scaled by power
+  function burst(p, dir, amount, power = 1) {
     const v = new V3();
     for (let i = 0; i < amount; i++) {
-      v.set(rnd(-1, 1), rnd(-.6, 1.2), rnd(-1, 1)).multiplyScalar(rnd(.3, 1.3)).addScaledVector(dir, rnd(.8, 4.2));
-      emit(p, v, rnd(.0028, .009));
+      v.set(rnd(-1, 1), rnd(-.6, 1.1), rnd(-1, 1)).multiplyScalar(rnd(.3, 1.2)).addScaledVector(dir, rnd(.8, 4.4) * power);
+      emit(p, v, rnd(.0026, .0092) * (power > 1.2 ? 1.1 : 1));
     }
   }
   function clear() {
-    PT.length = 0; BEADS.length = 0; bi = 0; INST.count = 0; BI.count = 0;
-    g.clearRect(0, 0, RES, RES); tex.needsUpdate = true;
+    PT.length = 0; BEADS.length = 0; bi = 0; INST.count = 0; BI.count = 0; RUNS.length = 0;
+    for (const s of SURF) { s.g.clearRect(0, 0, s.cv.width, s.cv.height); s.tex.needsUpdate = true; }
   }
-  return { emit, burst, paint, update, clear, wetMat, PT, BEADS };
+  return { emit, burst, pool, update, clear, wetMat, PT, BEADS, RUNS, ENV, BI, INST };
 }

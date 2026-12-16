@@ -7,11 +7,12 @@ Ragdoll and blood systems are adapted from Blacktop Knuckles.
 
 | Action | Desktop | Phone |
 |---|---|---|
-| Hit him | click him | tap him |
-| Orbit / zoom | drag / scroll | drag / pinch |
-| Reset | R | RESET |
+| Shoot / Punch / Drag | 1 / 2 / 3, click him | tap the tool, tap him |
+| Look around / zoom | drag / scroll | drag / pinch |
 | Slow motion | T | SLOW-MO |
-| X-ray (skin, muscles, skeleton, organs) | X | SKIN button |
+| X-ray (muscle, bones, organs) | X | X-RAY |
+| Reset | R | RESET |
+| Sound | M | SOUND |
 
 ## Running it
 
@@ -23,7 +24,9 @@ It also runs as-is on GitHub Pages.
 - `index.html` the page
 - `css/style.css` UI styles
 - `js/body.js` balance controller, stumble, ragdoll, get-up, wounds
-- `js/blood.js` drops, splats, beads, pools
+- `js/blood.js` drops, splats, beads, pools, blood on and running down the walls
+- `js/skinblood.js` blood running down his body
+- `js/audio.js` synthesized sound
 - `js/main.js` scene, camera, input, x-ray layers
 - `assets/` the character (`guy.glb` is what the page loads; FBX and Blender source included)
 - `vendor/` three.js r128, GLTFLoader, cannon.js
