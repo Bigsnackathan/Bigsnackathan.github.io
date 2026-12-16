@@ -104,7 +104,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
   let heading = 0, step = null, balance = 1, crouch = 0, calmT = 0, lastFoot = 1;
   const jerk = { x: 0, z: 0, vx: 0, vz: 0, hx: 0, hz: 0, hvx: 0, hvz: 0, tw: 0, vtw: 0 };
   const armT = [new V3(), new V3()], armInit = [false, false];
-  let get = null, downT = 0, wait = 3, deadT = 0, limpT = 0, stillT = 0, behav = 'writhe', behavT = 0, grab = null;
+  let get = null, downT = 0, wait = 3, deadT = 0, stillT = 0, grab = null;
   const gripT = [.45, .45];
 
   function reset() {
@@ -253,81 +253,132 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
     }
   }
 
-  /* ---------- ragdoll ---------- */
-  let world = null, kin = null;
-  // ball joints: limb axis a, cone centre c (both in the rest frame), max swing, max twist
-  const BALL = {
-    belly: { a: v(0, 1, 0), c: v(0, 1, 0), sw: .5, tw: .4 },
-    chest: { a: v(0, 1, 0), c: v(0, 1, 0), sw: .42, tw: .35 },
-    head: { a: v(0, 1, 0), c: nrm(0, .96, .25), sw: .8, tw: 1.05 },
-  };
-  for (const [t, s] of [['L', 1], ['R', -1]]) {
-    BALL['ua' + t] = { a: v(s, 0, 0), c: nrm(s * .5, -.7, .4), sw: 1.6, tw: 1.1 };
-    BALL['ul' + t] = { a: v(0, -1, 0), c: nrm(s * .15, -.8, .5), sw: 1.4, tw: .5 };
+  /* ---------- ragdoll: Blacktop Knuckles' ragdoll physics ----------
+     Ported from Blacktop Knuckles: the 12-part round-limbed body, ConeTwist joints with its cone/twist angles,
+     hinge elbows and knees (hinge4), the SELFC self-collision table with overlap-ignore until parts separate,
+     jointFix, postRag ground friction and speed cap, jpd/jpdP muscles with lying tone (TONE_P/S/L), fallReflex,
+     writhe and flail, and the ragdoll-overhaul layer (anatomical LIMIT, joint friction, tipping over, spin cap). */
+  let world = null, kin = null, ign = new Set(), rpo = null, frx = null, spasm = 1, flailT = 0;
+  const RAGN = ['pelvis', 'belly', 'chest', 'head', 'uaL', 'laL', 'uaR', 'laR', 'ulL', 'llL', 'ulR', 'llR'];
+  const RI = {}; RAGN.forEach((n, i) => RI[n] = i);
+  const R0 = {}, RD = {}, C = {};
+  {
+    const arm = s => v(s * .17, -.985, 0).normalize();
+    const seg = (j, e, r, extra) => {
+      const c = j.clone().add(e).multiplyScalar(.5), d = e.clone().sub(j), L = d.length(); d.normalize();
+      const o = Math.max(0, L / 2 - r), sh = [[...d.clone().multiplyScalar(o).toArray(), r], [...d.clone().multiplyScalar(-o).toArray(), r]];
+      if (extra) sh.push([...extra[0].clone().sub(c).toArray(), extra[1]]);
+      return { j: j.clone(), c, sh };
+    };
+    for (const n of RAGN) R0[n] = new Q4();
+    RD.pelvis = { j: v(0, .875, -.012), c: v(0, .89, -.008), sh: [[-.042, 0, 0, .075], [.042, 0, 0, .075]], m: 9 };
+    RD.belly = { j: v(0, .955, -.010), c: v(0, 1.07, -.006), sh: [[-.035, 0, 0, .074], [.035, 0, 0, .074]], m: 6, cone: .45, cr: .15, tw: .4, ax: 1 };
+    RD.chest = { j: v(0, 1.23, -.005), c: v(0, 1.30, -.005), sh: [[-.05, .025, 0, .075], [.05, .025, 0, .075], [0, -.045, 0, .075]], m: 10, cone: .45, cr: .15, tw: .4, ax: 1 };
+    RD.head = { j: v(0, 1.39, -.005), c: v(0, 1.64, .01), sh: [[0, .02, 0, .104], [0, -.15, -.01, .042]], m: 4.5, cone: .65, cr: .05, tw: .7, ax: 1 };
+    for (const [t, s] of [['L', 1], ['R', -1]]) {
+      const q = new Q4().setFromUnitVectors(v(s, 0, 0), arm(s)); R0['ua' + t] = q; R0['la' + t] = q.clone();
+      const sh = v(s * .125, SH, 0), el = sh.clone().addScaledVector(arm(s), .202), tip = el.clone().addScaledVector(arm(s), .33);
+      RD['ua' + t] = Object.assign(seg(sh, el, .032), { m: 2, cone: 1.95, cr: -1.1, tw: .8, ax: -1, side: s, p: 'chest' });
+      RD['la' + t] = Object.assign(seg(el, tip, .028), { m: 1.5, cone: 1.2, cr: -1.15, tw: .5, ax: -1, side: s, p: 'ua' + t });
+      RD['ul' + t] = Object.assign(seg(v(s * .0714, .865, -.012), v(s * .0816, .443, -.006), .046), { m: 6, cone: 1.35, cr: -.6, tw: .45, ax: -1, side: s, p: 'pelvis' });
+      RD['ll' + t] = Object.assign(seg(v(s * .0816, .443, -.006), v(s * .0903, .07, -.022), .035, [v(s * .093, .035, .05), .036]), { m: 3.5, cone: 1.15, cr: 1.1, tw: .3, ax: -1, side: s, p: 'ul' + t });
+    }
+    RD.belly.p = 'pelvis'; RD.chest.p = 'belly'; RD.head.p = 'chest';
+    for (const n of RAGN) RD[n].m *= 1.25;
   }
-  // hinges, wrists and ankles: [x min, x max, y min, y max, z min, z max] relative to the parent (rest = T-pose)
-  const HINGE = {
-    laL: [-.6, .6, -2.45, .04, -.15, .15], laR: [-.6, .6, -.04, 2.45, -.15, .15],
-    llL: [-.03, 2.4, -.12, .12, -.08, .08], llR: [-.03, 2.4, -.12, .12, -.08, .08],
-    handL: [-.3, .3, -.45, .45, -1.1, .8], handR: [-.3, .3, -.45, .45, -.8, 1.1],
-    footL: [-.45, .75, -.3, .3, -.3, .3], footR: [-.45, .75, -.3, .3, -.3, .3],
-  };
-
-  function shapesOf(p) {   // [shape, offset from body centre, radius] in the rest frame
+  // which parts of one body collide with each other (Blacktop's SELFC)
+  const SELFC = new Uint8Array(256);
+  {
+    const al = (x, y) => { const i = RI[x], j = RI[y]; SELFC[i * 16 + j] = SELFC[j * 16 + i] = 1; }, o = x => x === 'L' ? 'R' : 'L';
+    for (const sd of 'LR') {
+      const q = o(sd);
+      for (const t of ['chest', 'belly', 'pelvis', 'head']) al('la' + sd, t); al('la' + sd, 'la' + q); al('la' + sd, 'ua' + q); for (const z of 'LR') { al('la' + sd, 'ul' + z); al('la' + sd, 'll' + z); }
+      for (const t of ['belly', 'pelvis', 'head']) al('ua' + sd, t); al('ua' + sd, 'ua' + q); for (const z of 'LR') { al('ua' + sd, 'ul' + z); al('ua' + sd, 'll' + z); }
+      for (const t of ['chest', 'belly', 'head']) al('ul' + sd, t); al('ul' + sd, 'ul' + q); al('ul' + sd, 'll' + q);
+      for (const t of ['pelvis', 'belly', 'chest', 'head']) al('ll' + sd, t); al('ll' + sd, 'll' + q);
+    }
+  }
+  const SOA = new CANNON.Vec3(), SOB = new CANNON.Vec3();
+  function selfOverlap(a, b, m) {
+    for (let i = 0; i < a.shapes.length; i++) {
+      a.quaternion.vmult(a.shapeOffsets[i], SOA); SOA.vadd(a.position, SOA);
+      for (let j = 0; j < b.shapes.length; j++) {
+        b.quaternion.vmult(b.shapeOffsets[j], SOB); SOB.vadd(b.position, SOB);
+        const r = a.shapes[i].radius + b.shapes[j].radius + m;
+        if ((SOA.x - SOB.x) ** 2 + (SOA.y - SOB.y) ** 2 + (SOA.z - SOB.z) ** 2 < r * r) return true;
+      }
+    }
+    return false;
+  }
+  function shapesOf(p) {   // [shape, offset from part centre, radius] in the T-pose rest frame (used to find the part that was hit)
     const out = [];
-    if (p.box) out.push([new CANNON.Box(new CANNON.Vec3(p.box[1].x, p.box[1].y, p.box[1].z)), p.box[0].clone().sub(p.c), p.box[1].length()]);
-    if (p.sph) for (const [c, r] of p.sph) out.push([new CANNON.Sphere(r), c.clone().sub(p.c), r]);
-    if (p.cap) for (const t of p.cap[1]) out.push([new CANNON.Sphere(p.cap[0]), p.j.clone().lerp(p.e, t).sub(p.c), p.cap[0]]);
+    if (p.box) out.push([null, p.box[0].clone().sub(p.c), p.box[1].length()]);
+    if (p.sph) for (const [c, r] of p.sph) out.push([null, c.clone().sub(p.c), r]);
+    if (p.cap) for (const t of p.cap[1]) out.push([null, p.j.clone().lerp(p.e, t).sub(p.c), p.cap[0]]);
     return out;
+  }
+  const bodyOf = p => p.b || (P[p.par] && P[p.par].b);
+  const HNG_A = new CANNON.Vec3(1, 0, 0);
+  function hinge4(n) {
+    const bA = P[RD[n].p].b, bB = P[n].b, c = new CANNON.Constraint(bA, bB);
+    const r1 = new CANNON.RotationalEquation(bA, bB, { maxForce: 1e6 }), r2 = new CANNON.RotationalEquation(bA, bB, { maxForce: 1e6 }), wa = new CANNON.Vec3(), wb = new CANNON.Vec3();
+    c.collideConnected = false; c.equations.push(r1, r2);
+    c.update = function () { bA.quaternion.vmult(HNG_A, wa); bB.quaternion.vmult(HNG_A, wb); wa.tangents(r1.axisA, r2.axisA); r1.axisB.copy(wb); r2.axisB.copy(wb); };
+    world.addConstraint(c);
+  }
+  function ragPose(n) {   // body transform for part n from the current bone pose
+    const p = P[n], q = p.D.clone().multiply(R0[n].clone().invert());
+    return { q, c: RD[n].c.clone().sub(RD[n].j).applyQuaternion(q).add(p.jw) };
   }
   function buildRag(prev, pdt) {
     world = new CANNON.World();
     world.gravity.set(0, -9.82, 0);
-    world.solver.iterations = 20;
     world.broadphase = new CANNON.NaiveBroadphase();
-    world.defaultContactMaterial.friction = .6;
-    world.defaultContactMaterial.restitution = 0;
-    world.defaultContactMaterial.contactEquationStiffness = 5e6;
-    world.defaultContactMaterial.contactEquationRelaxation = 4;
-    const GROUND = 1 << 20, ALL = (1 << ORDER.length) - 1;
-    const plane = (pos, ax, ang) => {
-      const b = new CANNON.Body({ mass: 0, shape: new CANNON.Plane(), collisionFilterGroup: GROUND, collisionFilterMask: ALL });
-      b.position.set(...pos); b.quaternion.setFromAxisAngle(new CANNON.Vec3(...ax), ang); world.addBody(b);
-    };
+    world.solver.iterations = 12;
+    world.defaultContactMaterial.friction = .8;
+    world.defaultContactMaterial.restitution = .02;
+    const plane = (pos, ax, ang) => { const b = new CANNON.Body({ mass: 0, shape: new CANNON.Plane() }); b.position.set(...pos); b.quaternion.setFromAxisAngle(new CANNON.Vec3(...ax), ang); world.addBody(b); };
     plane([0, 0, 0], [1, 0, 0], -Math.PI / 2);
     plane([0, 0, -ROOM], [1, 0, 0], 0); plane([0, 0, ROOM], [1, 0, 0], Math.PI);
     plane([-ROOM, 0, 0], [0, 1, 0], Math.PI / 2); plane([ROOM, 0, 0], [0, 1, 0], -Math.PI / 2);
-    ORDER.forEach((p, i) => {
-      const c = partCenter(p);
-      const b = p.b = new CANNON.Body({ mass: p.m, collisionFilterGroup: 1 << i, collisionFilterMask: GROUND | ALL, linearDamping: .04, angularDamping: .2 });
-      p.shapes = shapesOf(p);
-      for (const [s, o] of p.shapes) b.addShape(s, new CANNON.Vec3(o.x, o.y, o.z));
-      b.position.set(c.x, c.y, c.z); b.quaternion.set(p.D.x, p.D.y, p.D.z, p.D.w);
-      b.allowSleep = false; b.part = p;
-      const o = prev && prev[p.n];
-      if (o) {
-        const lv = c.clone().sub(o.c).divideScalar(pdt).clampLength(0, 6);
-        b.velocity.set(lv.x, lv.y, lv.z);
-      } else b.velocity.set(vel.x, 0, vel.z);
+    for (const n of RAGN) {
+      const R = RD[n], { q, c } = ragPose(n);
+      const b = new CANNON.Body({ mass: R.m });
+      for (const s of R.sh) b.addShape(new CANNON.Sphere(s[3]), new CANNON.Vec3(s[0], s[1], s[2]));
+      b.linearDamping = .05; b.angularDamping = .3; b.allowSleep = false;
+      b.position.set(c.x, c.y, c.z); b.quaternion.set(q.x, q.y, q.z, q.w);
+      const o = prev && prev[n];
+      if (o) { const lv = c.clone().sub(o).divideScalar(pdt).clampLength(0, 6); b.velocity.set(lv.x, lv.y, lv.z); }
+      else b.velocity.set(vel.x, 0, vel.z);
+      b.pi = RI[n]; b.part = P[n];
       b.addEventListener('collide', onCollide);
-      world.addBody(b);
-      if (p.par) {
-        const q = P[p.par], a = p.j.clone().sub(q.c), k = p.j.clone().sub(p.c);
-        const con = new CANNON.PointToPointConstraint(q.b, new CANNON.Vec3(a.x, a.y, a.z), b, new CANNON.Vec3(k.x, k.y, k.z), 1e4);
-        con.collideConnected = false; world.addConstraint(con);
-      }
-    });
-    // parts already overlapping (a hand clutching the chest, the neck in the shoulders) never collide with each other
-    const W = ORDER.map(p => p.shapes.map(([, o, r]) => [o.clone().applyQuaternion(p.D).add(partCenter(p)), r]));
-    for (let i = 0; i < ORDER.length; i++) for (let j = i + 1; j < ORDER.length; j++) {
-      let hit = false;
-      for (const [a, ra] of W[i]) for (const [b, rb] of W[j]) if (a.distanceTo(b) < (ra + rb) * .82) hit = true;
-      if (hit) { ORDER[i].b.collisionFilterMask &= ~(1 << j); ORDER[j].b.collisionFilterMask &= ~(1 << i); }
+      world.addBody(b); P[n].b = b;
     }
-    world.addEventListener('preStep', () => muscles(world.dt));
-    behav = 'writhe'; behavT = 0;
+    for (const n of RAGN) {
+      const R = RD[n]; if (!R.p) continue;
+      const Q = RD[R.p], a = R.ax, pa = R.j.clone().sub(Q.c), pb = R.j.clone().sub(R.c);
+      const c = new CANNON.ConeTwistConstraint(P[R.p].b, P[n].b, {
+        pivotA: new CANNON.Vec3(pa.x, pa.y, pa.z), pivotB: new CANNON.Vec3(pb.x, pb.y, pb.z),
+        axisA: new CANNON.Vec3(0, a * Math.cos(R.cr), a * Math.sin(R.cr)), axisB: new CANNON.Vec3(0, a, 0), angle: R.cone, twistAngle: R.tw, maxForce: 1e6
+      });
+      c.collideConnected = false; world.addConstraint(c); C[n] = c;
+    }
+    for (const n of ['laL', 'laR', 'llL', 'llR']) hinge4(n);
+    // self-collision: only SELFC pairs, and pairs already touching when he went limp stay off until they part
+    ign.clear();
+    for (let i = 0; i < RAGN.length; i++) for (let j = i + 1; j < RAGN.length; j++)
+      if (SELFC[i * 16 + j] && selfOverlap(P[RAGN[i]].b, P[RAGN[j]].b, .004)) ign.add(i * 16 + j);
+    const nb = world.broadphase.needBroadphaseCollision;
+    world.broadphase.needBroadphaseCollision = function (a, b) {
+      if (a.pi === undefined || b.pi === undefined) return nb.call(this, a, b);
+      if (!SELFC[a.pi * 16 + b.pi]) return false;
+      const key = a.pi < b.pi ? a.pi * 16 + b.pi : b.pi * 16 + a.pi;
+      if (ign.has(key)) { if (selfOverlap(a, b, .012)) return false; ign.delete(key); }
+      return nb.call(this, a, b);
+    };
+    rpo = null; spasm = 1;
   }
-  function dropRag() { world = null; kin = null; grab = null; for (const p of ORDER) p.b = null; }
+  function dropRag() { world = null; kin = null; grab = null; frx = null; for (const p of ORDER) p.b = null; }
 
   function onCollide(e) {
     if (e.body.mass !== 0 || e.body.type === CANNON.Body.KINEMATIC) return;
@@ -335,7 +386,6 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
     if (vi < 1.6) return;
     const p = e.target.part;
     sfx.thud(vi, p.n === 'head');
-    if (vi > 2.4) limpT = Math.max(limpT, Math.min(.6, (vi - 2) * .25));
     if (p.n === 'head' && vi > 3) {
       G.cons -= (vi - 3) * .25;
       hurt((vi - 3) * 5);
@@ -343,14 +393,16 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
     }
   }
 
-  function fall() {
+  const TOPP = { chest: 1.7, head: 1.9, belly: 1.2, uaL: 1.5, uaR: 1.5, laL: 1.4, laR: 1.4, pelvis: .3, llL: -.55, llR: -.55 };
+  function fall(pw) {
     if (G.mode === 'rag') return;
     const prev = {}, pdt = 1 / 60;
-    for (const p of ORDER) {
-      const c = partCenter(p);
-      prev[p.n] = { c: c.addScaledVector(vel, -pdt * (.35 + clamp(c.y / 1.3, 0, 1.3))) };
-    }
+    for (const n of RAGN) { const { c } = ragPose(n); prev[n] = c.addScaledVector(vel, -pdt * (.35 + clamp(c.y / 1.3, 0, 1.3))); }
     buildRag(prev, pdt);
+    // Blacktop's toRag: the top of the body is carried the way he was going
+    const h = Math.hypot(vel.x, vel.z), dx = h > .01 ? vel.x / h : 0, dz = h > .01 ? vel.z / h : 0, k = pw === undefined ? .35 : pw;
+    for (const n of RAGN) { const b = P[n].b, tp = (TOPP[n] || 0) * k; b.velocity.x += dx * tp; b.velocity.z += dz * tp; }
+    frx = G.health > 0 && G.cons > .4 ? { t: 0, dur: rnd(.7, 1.05) } : null;
     G.mode = 'rag'; downT = 0; stillT = 0; wait = rnd(2.8, 4.5);
     if (G.health > 0) sfx.grunt();
   }
@@ -358,210 +410,225 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
   const qa = new Q4(), qb = new Q4(), qe = new Q4(), eu = new THREE.Euler();
   const Qof = b => new Q4(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
   const Vof = b => v(b.position.x, b.position.y, b.position.z);
-  // pull a joint towards a relative rotation; the correction is shared between child and parent by mass
-  function muscle(p, goal, gain, k) {
-    if (k <= 0) return;
-    const c = p.b, par = P[p.par].b;
-    qa.set(par.quaternion.x, par.quaternion.y, par.quaternion.z, par.quaternion.w);
-    qb.copy(qa).multiply(goal);
-    qe.set(c.quaternion.x, c.quaternion.y, c.quaternion.z, c.quaternion.w).invert().premultiply(qb);
-    if (qe.w < 0) { qe.x = -qe.x; qe.y = -qe.y; qe.z = -qe.z; qe.w = -qe.w; }
-    const sn = Math.hypot(qe.x, qe.y, qe.z);
-    if (sn < 1e-6) return;
-    const sp = Math.min(2 * Math.atan2(sn, qe.w) * gain, 14) / sn;
-    const w = c.angularVelocity, wp = par.angularVelocity;
-    const x = (qe.x * sp - (w.x - wp.x)) * k, y = (qe.y * sp - (w.y - wp.y)) * k, z = (qe.z * sp - (w.z - wp.z)) * k;
-    const sc = P[p.par].m / (p.m + P[p.par].m), spn = 1 - sc;
-    w.x += x * sc; w.y += y * sc; w.z += z * sc;
-    wp.x -= x * spn; wp.y -= y * spn; wp.z -= z * spn;
+  const FZC = new CANNON.Vec3(0, 0, 1), UPC = new CANNON.Vec3(0, 1, 0), XC = new CANNON.Vec3(1, 0, 0);
+
+  // ---- Blacktop's joint PD (jpd) and the pivot-correct version (jpdP)
+  const RQP = new Q4(), RQC = new Q4(), RQE = new Q4(), RV = new V3(), REU = new THREE.Euler();
+  function jpd(n, t, Kp, Kd, dt) {
+    const R = RD[n], bc = P[n].b, bp = P[R.p].b;
+    RQP.set(bp.quaternion.x, bp.quaternion.y, bp.quaternion.z, bp.quaternion.w);
+    RQC.set(bc.quaternion.x, bc.quaternion.y, bc.quaternion.z, bc.quaternion.w);
+    RQC.premultiply(RQE.copy(RQP).invert());
+    // hip ligaments: legs don't splay sideways or swing far back, even on a dead body
+    if (n[0] === 'u' && n[1] === 'l') { RV.set(0, -1, 0).applyQuaternion(RQC); const ab = Math.atan2(R.side * RV.x, -RV.y), ex = Math.atan2(-RV.z, Math.max(.05, -RV.y)); if (ab > .5 || ab < -.35 || ex > .45) { Kp = Math.max(Kp, 9); Kd = Math.max(Kd, 6); } }
+    RQE.setFromEuler(REU.set(t[0], t[1], t[2])).multiply(RQC.invert());
+    if (RQE.w < 0) { RQE.x = -RQE.x; RQE.y = -RQE.y; RQE.z = -RQE.z; RQE.w = -RQE.w; }
+    const sn = Math.sqrt(RQE.x * RQE.x + RQE.y * RQE.y + RQE.z * RQE.z);
+    if (sn > 1e-6) { const a = 2 * Math.atan2(sn, RQE.w), k = Math.min(a * Kp, 14) / sn; RV.set(RQE.x * k, RQE.y * k, RQE.z * k).applyQuaternion(RQP); } else RV.set(0, 0, 0);
+    const wc = bc.angularVelocity, wp = bp.angularVelocity, f = Math.min(1, Kd * dt);
+    const ex = (RV.x - (wc.x - wp.x)) * f, ey = (RV.y - (wc.y - wp.y)) * f, ez = (RV.z - (wc.z - wp.z)) * f;
+    const mc = bc.mass, mp = bp.mass, sc = mp / (mp + mc), sp = mc / (mp + mc);
+    wc.x += ex * sc; wc.y += ey * sc; wc.z += ez * sc; wp.x -= ex * sp; wp.y -= ey * sp; wp.z -= ez * sp;
   }
-  const relQ = p => Qof(P[p.par].b).invert().multiply(Qof(p.b));
-  function limits(dt) {
-    const k = Math.min(.7, dt * 70);
-    for (const p of ORDER) {
-      if (!p.par) continue;
-      const B = BALL[p.n], rel = relQ(p);
-      if (B) {
-        const d = B.a.clone().applyQuaternion(rel), ang = d.angleTo(B.c);
-        const t = B.a.x * rel.x + B.a.y * rel.y + B.a.z * rel.z;
-        let twa = 2 * Math.atan2(t, rel.w); if (twa > Math.PI) twa -= 2 * Math.PI; if (twa < -Math.PI) twa += 2 * Math.PI;
-        const over = Math.max(ang - B.sw, Math.abs(twa) - B.tw);
-        if (over <= .03) continue;
-        let dc = d;
-        if (ang > B.sw) {
-          const ax = B.c.clone().cross(d); if (ax.lengthSq() < 1e-9) ax.set(1, 0, 0);
-          dc = B.c.clone().applyAxisAngle(ax.normalize(), B.sw);
-        }
-        const goal = new Q4().setFromUnitVectors(B.a, dc).multiply(new Q4().setFromAxisAngle(B.a, clamp(twa, -B.tw, B.tw)));
-        muscle(p, goal, 14 + 10 * Math.min(1, over), k);
-        continue;
-      }
-      const L = HINGE[p.n];
-      if (!L) continue;
-      eu.setFromQuaternion(rel, 'XYZ');
-      const at = [eu.x, eu.y, eu.z], g = [0, 0, 0];
-      let worst = 0;
-      for (let i = 0; i < 3; i++) { g[i] = clamp(at[i], L[i * 2], L[i * 2 + 1]); worst = Math.max(worst, Math.abs(g[i] - at[i])); }
-      if (worst > .03 && worst < 2.6) muscle(p, E(g[0], g[1], g[2]), 14 + 10 * Math.min(1, worst), k);
+  const JPW = new CANNON.Vec3(), JPA = new CANNON.Vec3();
+  function jpdP(n, t, Kp, Kd, dt) {
+    const bc = P[n].b, w = bc.angularVelocity, c = C[n];
+    JPA.set(w.x, w.y, w.z); jpd(n, t, Kp, Kd, dt);
+    bc.pointToWorldFrame(c.pivotB, JPW);
+    const dx = w.x - JPA.x, dy = w.y - JPA.y, dz = w.z - JPA.z, rx = bc.position.x - JPW.x, ry = bc.position.y - JPW.y, rz = bc.position.z - JPW.z;
+    bc.velocity.x += dy * rz - dz * ry; bc.velocity.y += dz * rx - dx * rz; bc.velocity.z += dx * ry - dy * rx;
+  }
+  // a pose in plain terms (Blacktop's RP): lean, head nod/turn, shoulders, elbows, hips, knees; L is his left (+x)
+  function RP(o) {
+    const g = (k, d) => o[k] === undefined ? d : o[k], r = {
+      belly: [g('lean', .08) * .5, g('tw', 0) * .4, 0], chest: [g('lean', .08) * .5, g('tw', 0) * .6, 0], head: [g('head', .1), g('hy', 0), 0]
+    };
+    for (const [t, s] of [['L', 1], ['R', -1]]) {
+      r['ua' + t] = [-g('sh' + t, .2), 0, s * g('ab' + t, .12)]; r['la' + t] = [-g('el' + t, .5), 0, 0];
+      r['ul' + t] = [-g('hip' + t, .25), 0, s * g('ad' + t, 0)]; r['ll' + t] = [g('kn' + t, .35), 0, 0];
     }
+    return r;
   }
-  function reachArm(t, target, k) {
-    const ua = P['ua' + t], la = P['la' + t], ch = P.chest.b, cq = Qof(ch);
-    const sh = ua.j.clone().sub(P.chest.c).applyQuaternion(cq).add(Vof(ch));
-    const U = { j: ua.j, e: ua.e, jw: sh, D: new Q4() }, L = { j: la.j, e: la.e, jw: new V3(), D: new Q4() };
-    const pole = v(t === 'L' ? .5 : -.5, -.2, -1).applyQuaternion(cq);
-    ik(U, L, target, pole, v(0, 0, -1));
-    muscle(ua, cq.clone().invert().multiply(U.D), 10, k);
-    muscle(la, U.D.clone().invert().multiply(L.D), 10, k);
-    muscle(P['hand' + t], E(0, 0, 0), 6, k * .6);
+  const LIMP = RP({});
+  const TONE_P = { hipL: .06, hipR: .06, knL: .18, knR: .18, adL: .08, adR: .08, shL: .35, shR: .35, abL: .75, abR: .75, elL: 1.25, elR: 1.25, head: -.3 },
+    TONE_S = { hipL: .35, hipR: .35, knL: .55, knR: .55, shL: .25, shR: .25, elL: .7, elR: .7, head: .15 },
+    TONE_L = { hipL: .45, hipR: .6, knL: .7, knR: .8, shL: .5, shR: .5, elL: 1.1, elR: 1.1, head: .2 };
+  function toneFor() { const fy = P.chest.b.quaternion.vmult(FZC).y; return fy < -.45 ? TONE_P : fy > .45 ? TONE_S : TONE_L; }
+  const setRP = o => { rpo = Object.assign(rpo || {}, o); };
+
+  // Blacktop's fall reflex: hands go where the body is falling and catch the floor; falling back, chin to chest
+  function fallReflex(dt) {
+    const R = frx, ch = P.chest.b, pe = P.pelvis.b; R.t += dt;
+    if (grab || G.cons < .35) { frx = null; return; }
+    const low = ch.position.y < .32; if (low) R.land = (R.land || 0) + dt;
+    if (R.t > R.dur + .6 || R.land > .55) { frx = null; return; }
+    const f = ch.quaternion.vmult(FZC), u = ch.quaternion.vmult(UPC), r = ch.quaternion.vmult(XC);
+    if (R.fx === undefined || !low) { const fx = u.x * 2 + ch.velocity.x * .5, fz = u.z * 2 + ch.velocity.z * .5, fl = Math.hypot(fx, fz) || 1; R.fx = fx / fl; R.fz = fz / fl; }
+    const fx = R.fx, fz = R.fz, fwd = fx * f.x + fz * f.z, side = fx * r.x + fz * r.z, on = R.t < .06 ? R.t / .06 : 1;
+    if (fwd > .3) setRP({ shL: 1.45, shR: 1.45, abL: .3, abR: .3, elL: low ? .55 : .2, elR: low ? .55 : .2, head: -.35, lean: -.1, hipL: .15, hipR: .15, knL: .3, knR: .3, str: 1.4 * on, arm: 1.6 });
+    else if (fwd < -.3) setRP({ shL: -.75, shR: -.75, abL: .55, abR: .55, elL: .25, elR: .25, head: .6, lean: .35, hipL: .7, hipR: .7, knL: .9, knR: .9, str: 1.4 * on, arm: 1.6 });
+    else {
+      const near = side > 0 ? 'L' : 'R', far = near === 'L' ? 'R' : 'L', o = { head: .2, hy: -side * .4, hipL: .35, hipR: .35, knL: .6, knR: .6, str: 1.3 * on, arm: 1.6 };
+      o['sh' + near] = .5; o['ab' + near] = 1.35; o['el' + near] = .2; o['sh' + far] = .9; o['ab' + far] = .2; o['el' + far] = 1;
+      setRP(o);
+    }
+    const k = Math.min(1, dt * 10) * clamp(G.cons / .6, .3, 1) * on * .6;
+    for (const [t, s] of [['L', 1], ['R', -1]]) {
+      const b = P['la' + t].b; let tx, tz;
+      if (fwd > .3) { tx = ch.position.x + fx * .5 + r.x * s * .2; tz = ch.position.z + fz * .5 + r.z * s * .2; }
+      else if (fwd < -.3) { tx = pe.position.x + fx * .3 + r.x * s * .27; tz = pe.position.z + fz * .3 + r.z * s * .27; }
+      else if (side * s > 0) { tx = ch.position.x + fx * .55; tz = ch.position.z + fz * .55; } else continue;
+      const vv = b.velocity;
+      vv.x += (clamp((tx - b.position.x) * 8, -4, 4) - vv.x) * k; vv.y += (clamp((.07 - b.position.y) * 8, -4, 4) - vv.y) * k; vv.z += (clamp((tz - b.position.z) * 8, -4, 4) - vv.z) * k;
+    }
+    G.grip[0] = G.grip[1] = .15;
   }
 
-  // the euphoria layer: what his muscles try to do, run before every physics step
-  function muscles(dt) {
-    const alive = G.health > 0, pe = P.pelvis.b, ch = P.chest.b;
-    for (const p of ORDER) p.weak *= Math.exp(-dt * 3);
-    // joint friction: soft tissue resisting the swing (much more once he's dead and stiffening)
-    const fr = Math.min(.5, dt * (alive ? 3 : 4 + Math.min(6, deadT)));
-    for (const p of ORDER) {
-      if (!p.par) continue;
-      const w = p.b.angularVelocity, wp = P[p.par].b.angularVelocity, sc = P[p.par].m / (p.m + P[p.par].m), sp = 1 - sc;
-      const x = (w.x - wp.x) * fr, y = (w.y - wp.y) * fr, z = (w.z - wp.z) * fr;
-      w.x -= x * sc; w.y -= y * sc; w.z -= z * sc; wp.x += x * sp; wp.y += y * sp; wp.z += z * sp;
+  // Blacktop's ragMuscles
+  function ragMuscles(dt) {
+    const o = rpo; rpo = null;
+    let Kp, Kd, pose = LIMP;
+    if (G.health <= 0) { Kp = 1.6 * Math.max(.35, 1 - deadT / 40); Kd = 3.2; }
+    else if (G.cons < .25) { Kp = 2; Kd = 3.6; }
+    else { Kp = (6 + 4 * clamp((G.cons * 100 - 30) / 60, 0, 1)) * clamp(G.health / 100 * 1.44, .35, 1); Kd = 7; pose = RP(Object.assign({}, toneFor(), o || {})); }
+    const str = (o && o.str) || 1;
+    for (const n of RAGN) {
+      if (!RD[n].p) continue;
+      let kp = Kp * str;
+      if (n[1] === 'a' && o && o.arm) kp *= o.arm;
+      jpd(n, pose[n], kp, Kd, dt);
     }
-    limits(dt);
-    for (const p of ORDER) { const w = p.b.angularVelocity, s = w.length(); if (s > 16) w.scale(16 / s, w); }
-
-    let tone = alive ? clamp(G.health / 70, .3, 1) * clamp((G.cons - .15) / .5, 0, 1) : Math.max(0, .5 - deadT * .22);
-    if (limpT > 0) tone *= .25;
-    if (tone <= .01) return;
-    const k = Math.min(.45, dt * 30) * tone, kk = p => k * (1 - p.weak);
-    const s = G.t;
-    const air = Math.min(pe.position.y, ch.position.y) > .38 && ch.velocity.length() > .8;
-
-    if (!alive) {   // death throes: a few big spasms, then trembling that fades out
-      const thr = deadT < 1.4 ? .5 + .5 * Math.sin(deadT * 9) : 0;
-      for (const n of ['ulL', 'ulR', 'llL', 'llR', 'laL', 'laR', 'head', 'belly']) {
-        const p = P[n], g = n[1] === 'l' ? E(n[0] === 'l' ? .7 * thr : -.6 * thr, 0, 0) : n === 'head' ? E(-.5 * thr, 0, 0) : n === 'belly' ? E(-.3 * thr, 0, 0) : E(0, (n.endsWith('L') ? -1 : 1) * 1.2 * thr, 0);
-        muscle(p, g, 8, kk(p) * .7);
+  }
+  // the ragdoll-overhaul layer: anatomical limits, soft-tissue friction, dead weight, tipping over
+  const LIMIT = {
+    belly: [-.22, .45, -.3, .3, -.22, .22], chest: [-.22, .42, -.32, .32, -.24, .24], head: [-.65, .7, -.95, .95, -.42, .42],
+    laL: [-2.45, .03, -.55, .55, -.12, .12], laR: [-2.45, .03, -.55, .55, -.12, .12],
+    llL: [-.03, 2.4, -.1, .1, -.08, .08], llR: [-.03, 2.4, -.1, .1, -.08, .08],
+    ulL: [-1.9, .42, -.45, .45, -.75, .3], ulR: [-1.9, .42, -.45, .45, -.3, .75]
+  };
+  let tipT = 0;
+  function realism(dt) {
+    const alive = G.health > 0, still = !alive || G.cons < .3, active = !!frx || !!grab;
+    const friction = Math.min(.5, dt * (!alive ? 5 : still ? 4 : 2));
+    for (const n of RAGN) {
+      const R = RD[n]; if (!R.p) continue;
+      const c = P[n].b, par = P[R.p].b;
+      if (!active) {
+        const sc = par.mass / (c.mass + par.mass), sp = 1 - sc, w = c.angularVelocity, wp = par.angularVelocity;
+        const x = (w.x - wp.x) * friction, y = (w.y - wp.y) * friction, z = (w.z - wp.z) * friction;
+        w.x -= x * sc; w.y -= y * sc; w.z -= z * sc; wp.x += x * sp; wp.y += y * sp; wp.z += z * sp;
       }
-      if (Math.random() < dt * 12) { const p = ORDER[(Math.random() * ORDER.length) | 0]; p.b.angularVelocity.x += rnd(-3, 3) * tone; p.b.angularVelocity.z += rnd(-3, 3) * tone; }
-      G.grip[0] = G.grip[1] = .6 + .3 * tone;
-      return;
+      const L = LIMIT[n]; if (!L) continue;
+      qa.set(par.quaternion.x, par.quaternion.y, par.quaternion.z, par.quaternion.w).invert();
+      qb.set(c.quaternion.x, c.quaternion.y, c.quaternion.z, c.quaternion.w).premultiply(qa);
+      eu.setFromQuaternion(qb, 'XYZ');
+      const at = [eu.x, eu.y, eu.z], goal = [0, 0, 0]; let worst = 0;
+      for (let i = 0; i < 3; i++) { goal[i] = clamp(at[i], L[i * 2], L[i * 2 + 1]); worst = Math.max(worst, Math.abs(goal[i] - at[i])); }
+      if (worst > .08 && worst < 2.2) jpdP(n, goal, 5 + 9 * Math.min(1, worst), 14, dt);
     }
-    if (grab) {   // being dragged: grab at the hand holding him, kick
-      const at = Vof(kin);
-      for (const t of 'LR') reachArm(t, at, kk(P['ua' + t]) * .7);
-      for (const [t, ph] of [['L', 0], ['R', 2]]) {
-        const kick = Math.sin(s * 7 + ph);
-        muscle(P['ul' + t], E(-.5 - kick * .5, 0, 0), 7, kk(P['ul' + t]) * .6);
-        muscle(P['ll' + t], E(.6 + kick * .7, 0, 0), 7, kk(P['ll' + t]) * .6);
+    if (!still || active) return;
+    // nobody who has gone limp stays balanced on their knees: tip them the way they already lean
+    const ch = P.chest.b, pe = P.pelvis.b;
+    if (ch.position.y > .5 && Math.abs(ch.velocity.y) < .7) {
+      tipT += dt;
+      let x = ch.position.x - pe.position.x, z = ch.position.z - pe.position.z;
+      if (Math.hypot(x, z) < .05) { x = Math.sin(heading); z = Math.cos(heading); }
+      const l = Math.hypot(x, z), a = Math.min(1, tipT) * 3.5 * dt;
+      if (tipT > .25) { ch.velocity.x += x / l * a; ch.velocity.z += z / l * a; }
+    } else tipT = 0;
+    // flesh does not bounce, and a body that has nearly stopped settles instead of creeping
+    const pv = pe.velocity, calm = Math.hypot(pv.x, pv.y, pv.z) < .45;
+    for (const n of RAGN) {
+      const b = P[n].b, vv = b.velocity;
+      if (vv.y > .5 && b.position.y < .28) vv.y *= .35;
+      if (calm && vv.lengthSquared() < .25) { const k2 = 1 - Math.min(.3, dt * 4); vv.x *= k2; vv.z *= k2; b.angularVelocity.scale(k2, b.angularVelocity); }
+    }
+  }
+  // jointFix: pull apart joints back together after the solver
+  const JF1 = new CANNON.Vec3(), JF2 = new CANNON.Vec3();
+  function jointFix() {
+    for (let pass = 0; pass < 2; pass++) {
+      const L = pass ? RAGN.slice().reverse() : RAGN;
+      for (const n of L) {
+        const R = RD[n]; if (!R.p) continue;
+        const c = C[n], bA = P[R.p].b, bB = P[n].b;
+        bA.pointToWorldFrame(c.pivotA, JF1); bB.pointToWorldFrame(c.pivotB, JF2);
+        const ex = JF1.x - JF2.x, ey = JF1.y - JF2.y, ez = JF1.z - JF2.z, e2 = ex * ex + ey * ey + ez * ez;
+        if (e2 < 6.4e-5) continue;
+        const e = Math.sqrt(e2), k = (e - .006) / e;
+        let w = bA.mass / (bA.mass + bB.mass);
+        if (grab) { if (grab.p.n === n) w = .1; else if (grab.p.n === R.p) w = .9; }
+        bB.position.x += ex * k * w; bB.position.y += ey * k * w; bB.position.z += ez * k * w;
+        bA.position.x -= ex * k * (1 - w); bA.position.y -= ey * k * (1 - w); bA.position.z -= ez * k * (1 - w);
       }
-      muscle(P.head, E(.3, Math.sin(s * 3) * .4, 0), 8, kk(P.head));
-      G.grip[0] = G.grip[1] = 1;
-      return;
     }
-    if (air) {   // falling: throw the hands out, tuck the chin, soften the knees
-      const d = v(ch.velocity.x, 0, ch.velocity.z);
-      if (d.lengthSq() < .01) d.copy(v(0, 0, 1).applyQuaternion(Qof(ch))).setY(0);
-      d.normalize();
-      const back = v(0, 0, 1).applyQuaternion(Qof(ch)).dot(d) < -.2;
-      for (const t of 'LR') {
-        const lat = v(t === 'L' ? 1 : -1, 0, 0).applyQuaternion(Qof(ch));
-        const tg = Vof(ch).setY(0).addScaledVector(d, back ? -.1 : .45).addScaledVector(lat, back ? .42 : .22);
-        tg.y = Math.max(.05, ch.position.y - (back ? .2 : .45));
-        reachArm(t, tg, kk(P['ua' + t]));
-        muscle(P['hand' + t], E(0, 0, (t === 'L' ? 1 : -1) * .5), 6, kk(P['hand' + t]));
-        muscle(P['ul' + t], E(-.45, 0, 0), 9, kk(P['ul' + t]) * .8);
-        muscle(P['ll' + t], E(.75, 0, 0), 9, kk(P['ll' + t]) * .8);
+  }
+  // postRag: speed cap, never under the floor, ground friction, no helicoptering limbs
+  function postRag(dt) {
+    for (const n of RAGN) {
+      const b = P[n].b, vv = b.velocity, sp = vv.length();
+      if (sp > 14) vv.scale(14 / sp, vv);
+      if (b.position.y < .035) { b.position.y = .035; if (vv.y < 0) vv.y = 0; }
+      const w = b.angularVelocity, s = w.length(); if (s > 16) w.scale(16 / s, w);
+      if (grab) continue;
+      if (b.position.y < .2) {
+        const hs = Math.hypot(vv.x, vv.z), f = Math.max(0, 1 - (hs < .5 ? 12 : 4.5) * dt);
+        vv.x *= f; vv.z *= f; b.angularVelocity.scale(Math.max(0, 1 - 4 * dt), b.angularVelocity);
       }
-      muscle(P.head, E(back ? .7 : -.45, 0, 0), 10, kk(P.head));
-      muscle(P.belly, E(back ? .45 : .1, 0, 0), 8, kk(P.belly));
-      muscle(P.chest, E(back ? .3 : 0, 0, 0), 8, kk(P.chest));
-      G.grip[0] = G.grip[1] = .15;
-      return;
     }
-    // on the ground
-    const pain = clamp((100 - G.health) / 70, .25, 1);
-    const w = G.wounds[G.wounds.length - 1];
-    const up = v(0, 1, 0).applyQuaternion(Qof(ch)), face = v(0, 0, 1).applyQuaternion(Qof(ch));
-    if (behav === 'push' && face.y < -.4) {   // face down: hands under the shoulders, push the chest up
-      for (const t of 'LR') {
-        const sh = P['ua' + t].j.clone().sub(P.chest.c).applyQuaternion(Qof(ch)).add(Vof(ch));
-        reachArm(t, sh.setY(.02).addScaledVector(up, .12), kk(P['ua' + t]) * 1.2);
-        muscle(P['la' + t], E(0, 0, 0), 9, kk(P['la' + t]) * (.4 + .6 * clamp(behavT - .5, 0, 1)));
-        muscle(P['ul' + t], E(-.9, 0, 0), 7, kk(P['ul' + t]) * .7);
-        muscle(P['ll' + t], E(1.5, 0, 0), 7, kk(P['ll' + t]) * .7);
-      }
-      muscle(P.head, E(-.6, 0, 0), 8, kk(P.head));
-      muscle(P.belly, E(-.2, 0, 0), 7, kk(P.belly));
-      G.grip[0] = G.grip[1] = .1;
-      return;
-    }
-    if (behav === 'roll') {   // roll onto his front to get up
-      const dir = face.y < 0 ? 0 : 1;
-      muscle(P.belly, E(.2, .5 * dir, .2), 7, kk(P.belly));
-      muscle(P.chest, E(.1, .55 * dir, 0), 7, kk(P.chest));
-      const lead = up.x > 0 ? 'R' : 'L', other = lead === 'L' ? 'R' : 'L';
-      reachArm(lead, Vof(ch).addScaledVector(v(up.x > 0 ? -1 : 1, 0, 0), .45).setY(.05), kk(P['ua' + lead]));
-      muscle(P['ul' + other], E(-1.1, 0, (lead === 'L' ? -1 : 1) * .5), 8, kk(P['ul' + other]) * .8);
-      muscle(P['ll' + other], E(1.4, 0, 0), 8, kk(P['ll' + other]) * .8);
-    }
-    // writhing: curl up, clutch the wound, knees pulling up in turn, head rolling
-    muscle(P.belly, E(.4 + Math.sin(s * 2.1) * .25 * pain, Math.sin(s * 1.3) * .3 * pain, Math.sin(s * .9) * .15 * pain), 7, kk(P.belly) * .8);
-    muscle(P.chest, E(.3 + Math.sin(s * 1.7) * .15, Math.sin(s * 1.6) * .25 * pain, 0), 7, kk(P.chest) * .8);
-    muscle(P.head, E(.35 + Math.sin(s * 2.7) * .3, Math.sin(s * 1.9) * .7 * pain, Math.sin(s * 1.1) * .2), 7, kk(P.head) * .8);
-    for (const [t, ph] of [['L', 0], ['R', 2.6]]) {
-      if (behav === 'roll' && t !== (up.x > 0 ? 'R' : 'L')) continue;
-      const kick = .5 + .5 * Math.sin(s * 2.6 + ph + Math.sin(s * .7) * 2);
-      muscle(P['ul' + t], E(-.5 - kick * 1.0 * pain, 0, (t === 'L' ? -1 : 1) * .12 * kick), 7, kk(P['ul' + t]) * .7);
-      muscle(P['ll' + t], E(.5 + kick * 1.5 * pain, 0, 0), 7, kk(P['ll' + t]) * .7);
-      muscle(P['foot' + t], E(.3 * kick, 0, 0), 5, kk(P['foot' + t]) * .5);
-    }
-    let clutch = null;
-    if (w && w.t < 30) {
-      clutch = w.local.x >= 0 ? 'L' : 'R';
-      if (/^(ua|la|hand)/.test(w.part)) clutch = w.part.endsWith('L') ? 'R' : 'L';
-      if (behav !== 'roll' || clutch !== (up.x > 0 ? 'R' : 'L')) {
-        reachArm(clutch, woundWorld(w), kk(P['ua' + clutch]));
-        G.grip[clutch === 'L' ? 0 : 1] = 1;
-      } else clutch = null;
-    }
-    for (const t of 'LR') if (t !== clutch && !(behav === 'roll' && t === (up.x > 0 ? 'R' : 'L'))) {
-      // the free arm: pawing at the floor
-      const ph = s * 1.8 + (t === 'L' ? 0 : 1.7);
-      const lat = v(t === 'L' ? 1 : -1, 0, 0).applyQuaternion(Qof(ch));
-      reachArm(t, Vof(ch).addScaledVector(lat, .35 + .1 * Math.sin(ph)).addScaledVector(up, .15 + .2 * Math.cos(ph)).setY(.06), kk(P['ua' + t]) * .55);
-      G.grip[t === 'L' ? 0 : 1] = .5 + .4 * Math.sin(ph * 2);
-    }
+  }
+  // Blacktop's writhe and flail: random jolts to the limbs
+  const RU = new V3();
+  const runit = () => RU.set(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1).normalize();
+  function writhe(dt) {
+    spasm -= dt; if (spasm > 0) return; spasm = rnd(.7, 1.8);
+    const b = P[['laL', 'laR', 'llL', 'llR', 'head'][(Math.random() * 5) | 0]].b; runit();
+    b.velocity.x += RU.x * 1.1; b.velocity.y += Math.abs(RU.y) * 1.3; b.velocity.z += RU.z * 1.1;
+  }
+  function flail(dt) {
+    flailT -= dt; if (flailT > 0) return; flailT = .22;
+    for (const k of ['laL', 'laR', 'llL', 'llR']) { const b = P[k].b; runit(); b.velocity.x += RU.x * 1.6; b.velocity.y += RU.y * 1.6; b.velocity.z += RU.z * 1.6; }
   }
 
   function ragdoll(dt) {
     const alive = G.health > 0;
-    limpT = Math.max(0, limpT - dt);
-    if (alive) G.cons = Math.min(1, G.cons + dt * .06);
-    else deadT += dt;
-    // freeze a body that has completely settled (saves the phone's CPU)
-    let e = 0; for (const p of ORDER) e += p.b.velocity.lengthSquared() + p.b.angularVelocity.lengthSquared() * .01;
+    if (alive) G.cons = Math.min(1, G.cons + dt * .06); else deadT += dt;
+    let e = 0; for (const n of RAGN) e += P[n].b.velocity.lengthSquared() + P[n].b.angularVelocity.lengthSquared() * .01;
     stillT = !alive && !grab && e < .004 && deadT > 4 ? stillT + dt : 0;
-    if (dt > 0 && stillT < 1) world.step(1 / 120, dt, 8);
-    for (const p of ORDER) {
-      const b = p.b;
+    if (dt > 0 && stillT < 1) {
+      if (alive) {
+        if (frx) fallReflex(dt);
+        if (grab) { if (G.cons > .25) flail(dt); }
+        else if (G.cons > .3 && !frx) {
+          writhe(dt);
+          const w = G.wounds[G.wounds.length - 1];   // hold the wound
+          if (w && w.t < 30 && /^(chest|belly|pelvis|head)$/.test(w.part)) { const t = w.local.x >= 0 ? 'L' : 'R', o = {}; o['sh' + t] = .95; o['el' + t] = 2.1; o['ab' + t] = -.15; setRP(o); G.grip[t === 'L' ? 0 : 1] = 1; }
+        }
+      }
+      ragMuscles(dt);
+      world.solver.iterations = 12 + (grab ? 4 : 0);
+      world.step(1 / 80, dt, 3);
+      jointFix();
+      realism(dt);
+      postRag(dt);
+    }
+    for (const n of RAGN) {
+      const p = P[n], b = p.b;
       if (!isFinite(b.position.x)) { reset(); return; }
-      p.D.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
-      p.jw.copy(p.j).sub(p.c).applyQuaternion(p.D).add(tv.set(b.position.x, b.position.y, b.position.z));
+      const q = Qof(b);
+      p.D.copy(q).multiply(R0[n]);
+      p.jw.copy(RD[n].j).sub(RD[n].c).applyQuaternion(q).add(tv.set(b.position.x, b.position.y, b.position.z));
+    }
+    for (const t of 'LR') {
+      const la = P['la' + t], h = P['hand' + t], ll = P['ll' + t], f = P['foot' + t];
+      h.D.copy(la.D); h.jw.copy(h.j).sub(la.j).applyQuaternion(la.D).add(la.jw);
+      f.D.copy(ll.D); f.jw.copy(f.j).sub(ll.j).applyQuaternion(ll.D).add(ll.jw);
     }
     apply();
     if (!alive) return;
-    // what to try next while down
-    behavT += dt;
-    const ch = P.chest.b, face = v(0, 0, 1).applyQuaternion(Qof(ch));
     const moving = P.pelvis.b.velocity.length() > .8;
     downT = moving || grab ? Math.max(0, downT - dt) : downT + dt;
-    const canRise = G.health > 38 && G.cons > .6;
-    if (behav === 'writhe' && canRise && downT > wait * .55) { behav = face.y > -.4 ? 'roll' : 'push'; behavT = 0; }
-    else if (behav === 'roll' && (face.y < -.4 || behavT > 2.2)) { behav = 'push'; behavT = 0; }
-    else if (behav === 'push' && behavT > 1.3 && canRise && !grab) startGetup();
-    else if (behav !== 'writhe' && !canRise) { behav = 'writhe'; behavT = 0; }
+    if (downT > wait && G.health > 38 && G.cons > .6 && !grab) startGetup();
   }
 
   /* ---------- getting back up: ragdoll pose -> crouch -> standing ---------- */
@@ -700,13 +767,12 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
       if (G.cons < .25) toRagNow();   // knocked out on his feet
     } else {
       if (G.mode === 'getup') toRagNow();
-      downT = 0; behav = 'writhe'; behavT = 0;
-      const b = p.b;
+      downT = 0;
+      const b = bodyOf(p);
       if (b) {
         const imp = dir.clone().multiplyScalar(p.m * (kind === 'punch' ? 5 : 2.6));
         b.applyImpulse(new CANNON.Vec3(imp.x, imp.y, imp.z), new CANNON.Vec3(point.x - b.position.x, point.y - b.position.y, point.z - b.position.z));
       }
-      limpT = Math.max(limpT, .25);
     }
     return p.n;
   }
@@ -714,14 +780,15 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
   /* ---------- dragging him around ---------- */
   function grabAt(point) {
     toRagNow();
-    const p = partAt(point), b = p.b;
+    const p = partAt(point), b = bodyOf(p);
     kin = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, collisionFilterGroup: 0, collisionFilterMask: 0 });
     kin.position.set(point.x, point.y, point.z);
     world.addBody(kin);
     const local = new CANNON.Vec3(); b.pointToLocalFrame(new CANNON.Vec3(point.x, point.y, point.z), local);
     const con = new CANNON.PointToPointConstraint(b, local, kin, new CANNON.Vec3(0, 0, 0), 900);
+    con.collideConnected = false;
     world.addConstraint(con);
-    grab = { con, p, target: point.clone() };
+    grab = { con, p: b.part, target: point.clone() };
     downT = 0;
     sfx.grunt();
     return p.n;
@@ -784,7 +851,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM) {
   };
   G.hit = hit; G.reset = reset; G.grab = grabAt; G.moveGrab = moveGrab; G.release = release;
   G.grabbing = () => !!grab;
-  G.label = () => G.mode === 'rag' ? (G.health <= 0 ? 'dead' : grab ? 'grabbed' : G.cons < .3 ? 'knocked out' : behav === 'writhe' ? 'down' : 'trying to get up') :
+  G.label = () => G.mode === 'rag' ? (G.health <= 0 ? 'dead' : grab ? 'grabbed' : G.cons < .3 ? 'knocked out' : frx ? 'falling' : 'down') :
     ({ idle: G.wounds.length ? 'hurt' : 'waiting', stumble: 'stumbling', getup: 'getting up' })[G.mode];
   reset();
   return G;

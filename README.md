@@ -1,7 +1,7 @@
 # malform
 
 A rigged, full-anatomy character with a procedural stumble, active ("euphoria") ragdoll and 3D blood.
-Ragdoll and blood systems are adapted from Blacktop Knuckles.
+Ragdoll physics are ported from Blacktop Knuckles; blood is adapted from it.
 
 ## Controls
 
