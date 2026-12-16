@@ -1,7 +1,9 @@
 (() => {
   const ROOM = 3.6, TEST = location.search.includes('test');
   const $ = id => document.getElementById(id);
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  let renderer;
+  try { renderer = new THREE.WebGLRenderer({ antialias: true }); }
+  catch (e) { $('start').textContent = 'This browser has 3D (WebGL) turned off, so MALFORM can\'t run here. Try Chrome, Safari or Firefox with hardware acceleration on.'; return; }
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(innerWidth, innerHeight);
   renderer.outputEncoding = THREE.sRGBEncoding;
@@ -71,7 +73,7 @@
   /* ---------- loading + title ---------- */
   const bar = $('loadbar'), title = $('title');
   let loaded = false;
-  new THREE.GLTFLoader().load('assets/guy.glb?v=0.1.1', gltf => {
+  new THREE.GLTFLoader().load('assets/guy.glb?v=0.1.2', gltf => {
     const model = gltf.scene;
     model.traverse(o => {
       if (!o.isMesh) return;
