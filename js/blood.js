@@ -107,7 +107,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
   }
   const tear = new THREE.LatheGeometry(pts, 8); tear.computeVertexNormals();
   const MAXP = 1600;
-  const INST = new THREE.InstancedMesh(tear, wetMat({ color: 0x8d0710, emissive: 0x1c0000, roughness: .28, envMapIntensity: .25 }), MAXP);
+  const INST = new THREE.InstancedMesh(tear, wetMat({ color: 0x6a040b, emissive: 0x140000, roughness: .3, envMapIntensity: .12 }), MAXP);
   INST.frustumCulled = false; INST.count = 0; scene.add(INST);
   const PT = [];
   function emit(p, v, r) { if (PT.length < MAXP) PT.push({ p: p.clone(), v: v.clone(), r, t: 0 }); }

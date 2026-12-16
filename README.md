@@ -21,7 +21,9 @@ Ragdoll physics are ported from Blacktop Knuckles, and the blood is adapted from
 
 | Action | Desktop | Phone |
 |---|---|---|
-| Shoot / Punch / Drag | 1 / 2 / 3, click him | tap the tool, tap him |
+| Shoot / Punch | 1 / 2, click him | tap the tool, tap him |
+| Slice | 3, swipe across him | SLICE, swipe across him |
+| Drag | 4, drag him | DRAG, drag him |
 | Look around / zoom | drag / scroll | drag / pinch |
 | Slow motion | T | SLOW-MO |
 | X-ray (muscle, bones, organs) | X | X-RAY |
@@ -29,6 +31,35 @@ Ragdoll physics are ported from Blacktop Knuckles, and the blood is adapted from
 | Debug overlay | G | in TUNE |
 | Reset | R | RESET |
 | Sound | M | SOUND |
+
+## Slicing and gore
+
+Cuts are real and procedural, the same idea as Brutalistick: the blade is a plane, and the skinned mesh is cut along it at runtime.
+Triangles crossing the plane are split exactly on it, the cut-off side is re-skinned to the bones that leave with it,
+and both open ends get a cap: skin rim, fat, muscle, bone and marrow. The physics body is split at the same place:
+near a joint the joint is severed, through the middle of a limb the body is split in two and the far half becomes its own
+body (its half of the mesh follows a spare bone). Pieces can be cut again.
+Stumps pump arterial blood with the heartbeat and run blood down the skin; the cut-off piece drains for a few seconds.
+Cuts throw meat chunks, leave bone ends, and torso cuts spill a physical rope of intestine. Head or torso cuts kill;
+losing a leg means he can't get up.
+
+## VR (first version)
+
+Press ENTER VR in a WebXR browser (Quest Browser, or desktop Chrome with a PC headset).
+The gun and knife are on the table in front of you.
+
+| Action | Control |
+| --- | --- |
+| Pick up / drop or throw a weapon | grip (press once to pick up, again to drop) |
+| Grab and drag him | hold grip on his body |
+| Punch | swing an empty hand into him (harder swing, harder hit) |
+| Shoot | trigger, with the gun |
+| Slice / stab | swing the knife through him / thrust it point first |
+| Move / turn | left stick / right stick (snap) |
+| Gun to right hand / knife to left hand | A / X |
+| Slow-mo / reset | B / Y |
+
+VR has been tested with simulated controllers only so far, not yet on a headset.
 
 ## Running it
 
@@ -40,6 +71,9 @@ It also runs as-is on GitHub Pages.
 - `index.html` the page
 - `css/style.css` UI styles
 - `js/physics.js` shared world, surfaces, props, settings
+- `js/slicer.js` mesh slicing: plane cut, re-skinning, flesh and bone caps
+- `js/gore.js` meat chunks, intestines, bone ends
+- `js/vr.js` WebXR: hands, gun, knife, locomotion
 - `js/body.js` the character: balance model, muscles, ragdoll, reflexes, recovery, wounds
 - `js/blood.js` drops, splats, beads, pools, blood on and running down the walls
 - `js/skinblood.js` blood running down his body

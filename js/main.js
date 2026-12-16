@@ -56,6 +56,7 @@
   const sfx = makeAudio();
   const PH = makePhysics(scene, ROOM);
   const blood = makeBlood(renderer, scene, ROOM, sfx, PH.groundY);
+  const gore = makeGore(scene, PH, blood, sfx);
   let gltfScene = null, guys = [], sel = null, layer = 0, tool = 'shoot', timeScale = 1, slow = false;
   const layers = [
     ['X-RAY', n => /^(Skin|Eye)/.test(n)],
@@ -87,9 +88,10 @@
     skin.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e3); skin.geometry.boundingBox = null;
     skin.material.envMap = blood.ENV; skin.material.envMapIntensity = .35;
     scene.add(model);
+    const slicer = makeSlicer(model, skin);   // before the skin blood: it swaps in its own copy of the mesh
     const sb = makeSkinBlood(skin, blood);
-    const g = makeGuy(model, scene, blood, sb, sfx, ROOM, PH, SPAWN[i % SPAWN.length]);
-    Object.assign(g, { skin, meshes, skinBlood: sb, idx: i });
+    const g = makeGuy(model, scene, blood, sb, sfx, ROOM, PH, SPAWN[i % SPAWN.length], { slicer, gore, skin });
+    Object.assign(g, { skin, meshes, skinBlood: sb, idx: i, slicer });
     skin.userData.guy = g;
     return g;
   }
@@ -125,7 +127,7 @@
   /* ---------- input ---------- */
   const el = renderer.domElement, ray = new THREE.Raycaster();
   const ptrs = new Map();
-  let moved = 0, pinch = 0, multi = false, dragging = null;
+  let moved = 0, pinch = 0, multi = false, dragging = null, stroke = null;
   const grabPlane = new THREE.Plane();
   function pick(x, y) {
     ray.setFromCamera({ x: x / innerWidth * 2 - 1, y: -y / innerHeight * 2 + 1 }, camera);
@@ -142,7 +144,8 @@
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.size === 1) {
       moved = 0; multi = false;
-      if (tool === 'drag') {
+      if (tool === 'slice') { stroke = [[e.clientX, e.clientY, performance.now()]]; drawTrail(); }
+      else if (tool === 'drag') {
         const h = pick(e.clientX, e.clientY)[0];
         if (h) {
           dragging = h.object.userData.guy; sel = dragging; follow = true;
@@ -156,6 +159,7 @@
     const p = ptrs.get(e.pointerId); if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     p.x = e.clientX; p.y = e.clientY;
+    if (stroke) { stroke.push([e.clientX, e.clientY, performance.now()]); drawTrail(); return; }
     if (dragging) {
       ray.setFromCamera({ x: e.clientX / innerWidth * 2 - 1, y: -e.clientY / innerHeight * 2 + 1 }, camera);
       if (ray.ray.intersectPlane(grabPlane, tmp)) dragging.moveGrab(tmp.clone());
@@ -172,6 +176,7 @@
   });
   const up = e => {
     if (!ptrs.delete(e.pointerId)) return;
+    if (stroke) { const s = stroke; stroke = null; if (e.type === 'pointerup') swipe(s); setTimeout(drawTrail, 90); return; }
     if (dragging) { dragging.release(); dragging = null; return; }
     if (e.type === 'pointerup' && !ptrs.size && !multi && moved <= 7) act(e.clientX, e.clientY);
   };
@@ -202,6 +207,46 @@
     return g.hit(h.point, dir.clone().negate(), dir, o);
   }
 
+  /* ---------- slicing: swipe across a body ----------
+     The swipe and the camera make a plane (the blade); every body under the swipe is cut along it. */
+  const trail = document.querySelector('#trail polyline');
+  function drawTrail() { trail.setAttribute('points', stroke ? stroke.map(p => p[0] + ',' + p[1]).join(' ') : ''); }
+  function rayAt(x, y) { const r = new THREE.Raycaster(); r.setFromCamera({ x: x / innerWidth * 2 - 1, y: -y / innerHeight * 2 + 1 }, camera); return r; }
+  function swipe(pts) {
+    if (pts.length < 2) return 0;
+    const a = pts[0], b = pts[pts.length - 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len < 30) return 0;
+    const ra = rayAt(a[0], a[1]).ray.direction, rb = rayAt(b[0], b[1]).ray.direction;
+    const N = ra.clone().cross(rb).normalize();
+    const secs = Math.max(.03, (b[2] - a[2]) / 1000), speed = Math.min(2.5, len / innerHeight / secs);
+    const swing = rb.clone().sub(ra).normalize();
+    // sample along the swipe; first hit on each body part gets cut
+    const done = new Map(); let cuts = 0;
+    const skins = guys.map(g => g.skin);
+    for (let i = 0; i <= 24; i++) {
+      const t = i / 24, k = Math.min(pts.length - 1, Math.round(t * (pts.length - 1))), p = pts[k];
+      const h = rayAt(p[0], p[1]).intersectObjects(skins, false)[0];
+      if (!h) continue;
+      const g = h.object.userData.guy, list = done.get(g) || [];
+      if (list.some(q => q.distanceTo(h.point) < .16) || list.length >= 3) continue;
+      list.push(h.point.clone()); done.set(g, list);
+      const r = g.cut(h.point, N, { dir: swing, force: .6 + speed * .6 });
+      if (r) { cuts++; sel = g; follow = true; shakeK = .03; }
+    }
+    return cuts;
+  }
+  // world-space shot (used by the VR gun)
+  function shootRay(origin, dir) {
+    const r = new THREE.Raycaster(origin, dir.clone().normalize(), 0, 30);
+    scene.updateMatrixWorld();
+    const hits = r.intersectObjects(guys.map(g => g.skin), false), h = hits[0];
+    if (!h) { blood.wallHit && blood.wallHit(origin, dir); return null; }
+    const g = h.object.userData.guy, o = { kind: 'shot', vert: h.face.a };
+    const ex = hits.find(k => k.object === h.object && k.distance > h.distance + .03);
+    if (ex) { o.exit = ex.point; o.exitVert = ex.face.a; }
+    return { guy: g, part: g.hit(h.point, dir.clone().negate().normalize(), dir.clone().normalize(), o), point: h.point };
+  }
+
   /* ---------- HUD ---------- */
   function setTool(t) {
     tool = t;
@@ -209,7 +254,7 @@
     el.dataset.tool = t;
   }
   for (const b of document.querySelectorAll('[data-tool]')) b.onclick = () => setTool(b.dataset.tool);
-  const reset = () => { for (const g of guys) g.reset(); blood.clear(); };
+  const reset = () => { for (const g of guys) g.reset(); blood.clear(); gore.clear(); };
   const toggleSlow = () => { slow = !slow; $('slow').classList.toggle('on', slow); };
   const nextLayer = () => { layer = (layer + 1) % layers.length; showLayer(); };
   const mute = () => { sfx.init(); $('mute').classList.toggle('on', sfx.toggle()); };
@@ -219,13 +264,16 @@
     if (e.repeat || e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
     if (k === 'r') reset(); else if (k === 't') toggleSlow(); else if (k === 'x') nextLayer(); else if (k === 'm') mute();
-    else if (k === '1') setTool('shoot'); else if (k === '2') setTool('punch'); else if (k === '3') setTool('drag');
+    else if (k === '1') setTool('shoot'); else if (k === '2') setTool('punch'); else if (k === '3') setTool('slice'); else if (k === '4') setTool('drag');
     else if (k === '`' || k === 'f') togglePanel(); else if (k === 'g') { dbgOn = !dbgOn; $('dbgOn').checked = dbgOn; }
   });
   addEventListener('resize', () => {
     camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); sizeDbg();
   });
   setTool('shoot');
+
+  /* ---------- VR ---------- */
+  const vr = makeVR({ renderer, scene, camera, ROOM, PH, sfx, blood, gore, guys: () => guys, shootRay, reset: () => reset(), slow: () => toggleSlow(), sun });
 
   /* ---------- settings panel ---------- */
   const SL = [
@@ -334,7 +382,8 @@
       hpEl.style.width = sel.health.toFixed(1) + '%';
       hpEl.parentNode.classList.toggle('low', sel.health < 35);
     }
-    blood.update(sdt);
+    blood.update(sdt); gore.update(sdt);
+    if (vr.presenting) { vr.update(dt, sdt); frameMs = frameMs * .9 + (performance.now() - t0) * .1; return; }
     shakeK *= Math.exp(-dt * 14);
     shake.set(Math.random() - .5, Math.random() - .5, Math.random() - .5).multiplyScalar(shakeK);
     camera.position.set(
@@ -347,11 +396,13 @@
     frameMs = frameMs * .9 + (performance.now() - t0) * .1;
   }
   window.__malform = {
-    ready: false, blood, camera, act, setTool, PH, CFG, spawn,
+    ready: false, blood, camera, act, setTool, PH, CFG, spawn, swipe, shootRay, gore, scene,
+    get vr() { return vr; },
     get sel() { return sel; }, set sel(g) { sel = g; },
     advance(seconds) { for (let t = 0; t < seconds - 1e-9; t += 1 / 60) frame(1 / 60); },
     render() { renderer.render(scene, camera); drawDebug(); },
-    view(y, p, d, f) { yaw = y; pitch = p; dist = d; if (f) focus.copy(f); },
+    view(y, p, d, f) { yaw = y; pitch = p; dist = d; if (f) { focus.copy(f); follow = false; }
+      camera.position.set(focus.x + Math.sin(yaw) * Math.cos(pitch) * dist, focus.y + Math.sin(pitch) * dist, focus.z + Math.cos(yaw) * Math.cos(pitch) * dist); camera.lookAt(focus); camera.updateMatrixWorld(); },
     debug(on) { dbgOn = on; $('dbgOn').checked = on; },
   };
   let last = performance.now();

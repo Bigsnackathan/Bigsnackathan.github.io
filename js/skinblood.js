@@ -4,33 +4,37 @@
    lower (the bottom of an arm, the chin, a fingertip) it gathers and drips off onto the floor. */
 function makeSkinBlood(mesh, blood) {
   const V3 = THREE.Vector3, rnd = (a, b) => a + Math.random() * (b - a);
-  const g = mesh.geometry, N = g.attributes.position.count, idx = g.index.array;
-
-  // vertex adjacency (CSR)
-  const cnt = new Uint32Array(N + 1);
-  for (let i = 0; i < idx.length; i++) cnt[idx[i] + 1] += 2;
-  for (let i = 0; i < N; i++) cnt[i + 1] += cnt[i];
-  const tmpNb = new Int32Array(cnt[N]), fill = cnt.slice(0, N);
-  for (let i = 0; i < idx.length; i += 3) {
-    const a = idx[i], b = idx[i + 1], c = idx[i + 2];
-    tmpNb[fill[a]++] = b; tmpNb[fill[a]++] = c; tmpNb[fill[b]++] = a; tmpNb[fill[b]++] = c; tmpNb[fill[c]++] = a; tmpNb[fill[c]++] = b;
+  let g, N, off, nb, amt, attr, nAttr, si, sw;
+  // (re)build vertex adjacency and the blood attribute for the current geometry (the slicer replaces it)
+  function bind(geo) {
+    const prev = amt;
+    g = geo; N = g.attributes.position.count;
+    const idx = g.index.array, cnt = new Uint32Array(N + 1);
+    for (let i = 0; i < idx.length; i++) cnt[idx[i] + 1] += 2;
+    for (let i = 0; i < N; i++) cnt[i + 1] += cnt[i];
+    const tmpNb = new Int32Array(cnt[N]), fill = cnt.slice(0, N);
+    for (let i = 0; i < idx.length; i += 3) {
+      const a = idx[i], b = idx[i + 1], c = idx[i + 2];
+      tmpNb[fill[a]++] = b; tmpNb[fill[a]++] = c; tmpNb[fill[b]++] = a; tmpNb[fill[b]++] = c; tmpNb[fill[c]++] = a; tmpNb[fill[c]++] = b;
+    }
+    off = new Uint32Array(N + 1); const nbl = [];
+    for (let i = 0; i < N; i++) {
+      off[i] = nbl.length;
+      const s = new Set(); for (let k = cnt[i]; k < cnt[i + 1]; k++) s.add(tmpNb[k]);
+      for (const x of s) nbl.push(x);
+    }
+    off[N] = nbl.length; nb = Int32Array.from(nbl);
+    const ex = g.attributes.blood;
+    amt = ex && ex.count === N ? ex.array : new Float32Array(N);
+    if (!ex || ex.count !== N) { if (prev) amt.set(prev.subarray(0, Math.min(prev.length, N))); }
+    attr = new THREE.BufferAttribute(amt, 1); attr.setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('blood', attr);
+    nAttr = g.attributes.normal; si = g.attributes.skinIndex; sw = g.attributes.skinWeight;
   }
-  const off = new Uint32Array(N + 1), nbl = [];
-  for (let i = 0; i < N; i++) {
-    off[i] = nbl.length;
-    const s = new Set(); for (let k = cnt[i]; k < cnt[i + 1]; k++) s.add(tmpNb[k]);
-    for (const x of s) nbl.push(x);
-  }
-  off[N] = nbl.length;
-  const nb = Int32Array.from(nbl);
-
-  const amt = new Float32Array(N);
-  const attr = new THREE.BufferAttribute(amt, 1);
-  attr.setUsage(THREE.DynamicDrawUsage);
-  g.setAttribute('blood', attr);
+  bind(mesh.geometry);
 
   // the skin shader: blood colour where there is blood, wet and glossy, darker where it's thick
-  const m = mesh.material;
+  const m = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
   m.onBeforeCompile = sh => {
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float blood;\nvarying float vBlood;')
@@ -53,7 +57,6 @@ function makeSkinBlood(mesh, blood) {
     return p;
   }
   // world normal of a vertex, through its main bone
-  const nAttr = g.attributes.normal, si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
   const M = new THREE.Matrix4(), M3 = new THREE.Matrix3();
   function wn(i) {
     let best = 0, bw = -1;
@@ -144,5 +147,5 @@ function makeSkinBlood(mesh, blood) {
     if (dirty && upT > .05) { attr.needsUpdate = true; dirty = false; upT = 0; }
   }
   function clear() { amt.fill(0); RIV.length = 0; attr.needsUpdate = true; }
-  return { feed, splash, nearest, update, clear, RIV };
+  return { feed, splash, nearest, update, clear, RIV, rebuild: () => bind(mesh.geometry) };
 }

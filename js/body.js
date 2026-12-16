@@ -3,7 +3,8 @@
    Off his feet: a 16-part active ("euphoria") ragdoll: capsule limbs, hands and feet, self-collision,
    swing-twist joint limits, and muscles that brace, curl, clutch wounds, writhe, and fade when he dies.
    Joint friction, spin cap and local muscle give are adapted from Blacktop Knuckles (ragdoll-overhaul.js). */
-function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
+function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
+  ext = ext || {}; const slicer = ext.slicer, gore = ext.gore, skin = ext.skin;
   spawn = spawn || { x: 0, z: 0, h: 0 };
   const V3 = THREE.Vector3, Q4 = THREE.Quaternion, clamp = THREE.MathUtils.clamp;
   const rnd = (a, b) => a + Math.random() * (b - a);
@@ -50,6 +51,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
   model.traverse(o => { if (o.isBone) bones.push({ o, p: o.position.clone(), q: o.quaternion.clone() }); });
   for (const p of ORDER) p.restQ = p.bone.getWorldQuaternion(new Q4());
   const hipsRest = P.pelvis.bone.getWorldPosition(new V3());
+  for (const p of ORDER) p.restPos = p.bone.getWorldPosition(new V3());
 
   const tq = new Q4(), tv = new V3();
   function apply() {
@@ -58,13 +60,12 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
       b.parent.updateWorldMatrix(true, false);
       b.parent.getWorldQuaternion(tq);
       b.quaternion.copy(tq.invert()).multiply(p.D).multiply(p.restQ);
-      if (p.n === 'pelvis') {
-        tv.copy(hipsRest).sub(p.j).applyQuaternion(p.D).add(p.jw);
-        b.position.copy(b.parent.worldToLocal(tv));
-      }
+      tv.copy(p.restPos).sub(p.j).applyQuaternion(p.D).add(p.jw);
+      b.position.copy(b.parent.worldToLocal(tv));
       b.updateMatrix(); b.updateWorldMatrix(false, false);
     }
     for (const f of FING) f.b.quaternion.setFromAxisAngle(f.ax, G.grip[f.hand] * f.k).multiply(f.q0);
+    for (const pc of PIECES) { pc.spare.Tnow.compose(V3c(pc.b.position), Q4c(pc.b.quaternion), ONE); slicer.driveSpare(pc.spare); }
     model.updateMatrixWorld(true);
   }
   function fk() {
@@ -73,6 +74,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
       p.jw.copy(p.j).sub(q.j).applyQuaternion(q.D).add(q.jw);
     }
   }
+  const PIECES = [], ONE = new V3(1, 1, 1);
+  const V3c = q => new V3(q.x, q.y, q.z), Q4c = q => new Q4(q.x, q.y, q.z, q.w);
   const partCenter = p => p.c.clone().sub(p.j).applyQuaternion(p.D).add(p.jw);
 
   /* ---------- two-bone IK ---------- */
@@ -113,6 +116,11 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
     for (const w of G.wounds) w.mesh.parent && w.mesh.parent.remove(w.mesh);
     G.wounds.length = 0;
     dropRag();
+    PIECES.length = 0; STUMPS.length = 0; SEVIGN.clear(); G.noLegs = false; G.cuts = G.cuts || 0;
+    for (const p of ORDER) { p.cut = false; p.mid = false; }
+    for (const n of RAGN) H[n] = null;
+    if (gore) gore.clear(G);
+    if (slicer) { slicer.reset(); skinBlood.rebuild(); }
     for (const b of bones) { b.o.position.copy(b.p); b.o.quaternion.copy(b.q); }
     for (const p of ORDER) { p.D.identity(); p.jw.copy(p.j); p.weak = 0; }
     for (const t of 'LR') { P['ua' + t].D.copy(R0['ua' + t]); P['la' + t].D.copy(R0['la' + t]); }
@@ -313,6 +321,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
   // strength of one part right now: global strength, fatigue, injury, local hit weakness and limp limbs
   function strength(n) {
     const p = P[n];
+    if (p.cut) return 0;
     let w = G.mu * CFG.strength * (1 - .55 * G.fat) * (1 - p.weak);
     const l = G.limp[LIMB(n)]; if (l > 0) w *= Math.max(0, 1 - l);
     if (n[1] === 'l' || n[0] === 'f') w *= 1 - .55 * legHurt(n.endsWith('L') ? 0 : 1);
@@ -444,12 +453,13 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
   }
   const bodyOf = p => p.b || (P[p.par] && P[p.par].b);
   const HNG_A = new CANNON.Vec3(1, 0, 0);
-  function hinge4(n) {
-    const bA = P[RD[n].p].b, bB = P[n].b, c = new CANNON.Constraint(bA, bB);
+  const H = {};
+  function hinge4(n, parentBody) {
+    const bA = parentBody || P[RD[n].p].b, bB = P[n].b, c = new CANNON.Constraint(bA, bB);
     const r1 = new CANNON.RotationalEquation(bA, bB, { maxForce: 1e6 }), r2 = new CANNON.RotationalEquation(bA, bB, { maxForce: 1e6 }), wa = new CANNON.Vec3(), wb = new CANNON.Vec3();
     c.collideConnected = false; c.equations.push(r1, r2);
     c.update = function () { bA.quaternion.vmult(HNG_A, wa); bB.quaternion.vmult(HNG_A, wb); wa.tangents(r1.axisA, r2.axisA); r1.axisB.copy(wb); r2.axisB.copy(wb); };
-    hingeAdd(c);
+    hingeAdd(c); H[n] = c;
   }
   function ragPose(n) {   // body transform for part n from the current bone pose
     const p = P[n], q = p.D.clone().multiply(R0[n].clone().invert());
@@ -489,6 +499,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
   }
   // self-collision (Blacktop's SELFC): only while he's limp, and pairs already touching stay off until they part
   G.selfPair = (a, b) => {
+    if ((a.sev || 0) !== (b.sev || 0)) return sevPair(a, b);
+    if (a.piece || b.piece) return true;
     if (G.mode !== 'rag' || !SELFC[a.pi * 16 + b.pi]) return false;
     const key = a.pi < b.pi ? a.pi * 16 + b.pi : b.pi * 16 + a.pi;
     if (ign.has(key)) { if (selfOverlap(a, b, .012)) return false; ign.delete(key); }
@@ -551,7 +563,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
   const RQP = new Q4(), RQC = new Q4(), RQE = new Q4(), RV = new V3(), REU = new THREE.Euler();
   function jpd(n, t, Kp, Kd, dt, noLimit) {
     Kp *= CFG.stiffness;
-    const R = RD[n], bc = P[n].b, bp = P[R.p].b;
+    const R = RD[n], bc = P[n].b, bp = C[n] ? C[n].bodyA : P[R.p].b;
     RQP.set(bp.quaternion.x, bp.quaternion.y, bp.quaternion.z, bp.quaternion.w);
     RQC.set(bc.quaternion.x, bc.quaternion.y, bc.quaternion.z, bc.quaternion.w);
     RQC.premultiply(RQE.copy(RQP).invert());
@@ -656,7 +668,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
     const friction = Math.min(.5, dt * (!alive ? 5 : still ? 4 : 2));
     for (const n of RAGN) {
       const R = RD[n]; if (!R.p) continue;
-      const c = P[n].b, par = P[R.p].b;
+      if (!C[n]) continue;
+      const c = P[n].b, par = C[n].bodyA;
       if (!active) {
         const sc = par.mass / (c.mass + par.mass), sp = 1 - sc, w = c.angularVelocity, wp = par.angularVelocity;
         const x = (w.x - wp.x) * friction, y = (w.y - wp.y) * friction, z = (w.z - wp.z) * friction;
@@ -697,7 +710,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
       let worst = 0;
       for (const n of L) {
         const R = RD[n]; if (!R.p) continue;
-        const c = C[n], bA = P[R.p].b, bB = P[n].b;
+        const c = C[n]; if (!c) continue;
+        const bA = c.bodyA, bB = P[n].b;
         bA.pointToWorldFrame(c.pivotA, JF1); bB.pointToWorldFrame(c.pivotB, JF2);
         const ex = JF1.x - JF2.x, ey = JF1.y - JF2.y, ez = JF1.z - JF2.z, e2 = ex * ex + ey * ey + ez * ez;
         if (e2 > worst) worst = e2;
@@ -722,8 +736,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
   const GC = new CANNON.Vec3();
   function groundClamp() {
     let any = false;
-    for (const n of RAGN) {
-      const b = P[n].b; let need = 0;
+    for (const b of OWN.bodies) {
+      let need = 0;
       for (let i = 0; i < b.shapes.length; i++) {
         b.quaternion.vmult(b.shapeOffsets[i], GC); GC.vadd(b.position, GC);
         const d = PH.groundY(GC.x, GC.z) + b.shapes[i].radius * .7 - GC.y;
@@ -825,6 +839,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
       p.jw.copy(RD[n].j).sub(RD[n].c).applyQuaternion(q).add(tv.set(b.position.x, b.position.y, b.position.z));
     }
     apply();
+    if (dt > 0) { bleed(dt); bleedStumps(dt); }
     G.update && (G.state = G.label());
     if (up || !alive || dt <= 0) return;
     const moving = P.pelvis.b.velocity.length() > .8;
@@ -835,6 +850,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
 
   /* ---------- recovery: how he gets up depends on how he is lying ---------- */
   function chooseRecovery() {
+    if (G.noLegs) { downT = 0; return; }
     const ch = P.chest.b, f = v(0, 0, 1).applyQuaternion(Qof(ch)), u = v(0, 1, 0).applyQuaternion(Qof(ch));
     G.lying = u.y > .55 ? 'seated' : f.y < -.45 ? 'face down' : f.y > .45 ? 'face up' : 'on side';
     if (G.lying === 'seated') startGetup('seated');
@@ -955,7 +971,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
     const wasUp = G.mode === 'idle' || G.mode === 'stumble';
     p.weak = .9; if (p.par) P[p.par].weak = Math.max(P[p.par].weak, .4);
     if (kind === 'shot') {
-      hurt(DMG[p.n] || 11);
+      if (!p.cut) hurt(DMG[p.n] || 11);
       addWound(point, normal, p, o.vert, p.n === 'head');
       blood.burst(point, normal, p.n === 'head' ? 45 : 26, .55);
       if (o.exit) {   // the exit wound throws the most blood, out of the back
@@ -979,8 +995,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
     if (kind === 'shot' && /^leg/.test(lb)) G.limp[lb] = Math.max(G.limp[lb] || 0, .55);
     if (p.n === 'head') G.limp.head = Math.max(G.limp.head || 0, kind === 'punch' ? .7 : 1);
     roll = null;
-    const push = dir.clone().setY(0).normalize(), power = kind === 'punch' ? 1.35 : 1.2, rn = ragName(p.n), b = P[rn].b;
-    const imp = dir.clone().multiplyScalar(P[rn].m * (kind === 'punch' ? 1.6 : .8) * (G.mode === 'rag' ? 2.4 : 1));
+    const push = dir.clone().setY(0).normalize(), power = (kind === 'punch' ? 1.35 : 1.2) * (o.power || 1), rn = ragName(p.n), b = P[rn].b;
+    const imp = dir.clone().multiplyScalar(P[rn].m * (kind === 'punch' ? 1.6 : .8) * (G.mode === 'rag' ? 2.4 : 1) * (o.power || 1));
     b.applyImpulse(new CANNON.Vec3(imp.x, imp.y, imp.z), new CANNON.Vec3(point.x - b.position.x, point.y - b.position.y, point.z - b.position.z));
     react(rn, push, clamp(power * (p.n === 'head' ? .7 : .38), .2, 1));
     if (G.mode === 'idle' || G.mode === 'stumble') {
@@ -994,6 +1010,199 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
     } else if (G.mode === 'getup') { fall(0); }
     else downT = 0;
     return p.n;
+  }
+
+
+  /* ---------- slicing ----------
+     A blade plane cuts the real mesh (slicer.js) and the physics body at the same place:
+     - near a joint: the joint is severed and everything beyond it comes away as one free ragdoll piece
+     - through the middle of a limb: the part's body is split in two at the cut, the far half becomes a new body that
+       carries the joints beyond it, and its half of the mesh follows a spare bone driven by that body
+     The open ends get flesh-and-bone caps, bone ends, pumping arterial spray, meat chunks; a torso cut spills guts. */
+  const KIDS = {}; for (const n of RAGN) if (RD[n].p) (KIDS[RD[n].p] = KIDS[RD[n].p] || []).push(n);
+  const subtree = n => [n].concat(...(KIDS[n] || []).map(subtree));
+  const STUMPS = [], SEVIGN = new Set();
+  let sevId = 0;
+  const bonesUnder = b => { const out = []; b.traverse(o => { if (o.isBone && !/^CutPiece/.test(o.name)) out.push(slicer.boneIndex(o)); }); return out.filter(i => i >= 0); };
+  function boneSet(parts, deep) { const s = new Set(); for (const n of parts) { if (deep) for (const i of bonesUnder(P[n].bone)) s.add(i); else s.add(slicer.boneIndex(P[n].bone)); } return s; }
+  // severed bodies collide with what's left of him, except pairs that were touching at the moment of the cut
+  function sevPair(a, b) {
+    const key = a.id < b.id ? a.id + ':' + b.id : b.id + ':' + a.id;
+    if (SEVIGN.has(key)) { if (selfOverlap(a, b, .01)) return false; SEVIGN.delete(key); }
+    return true;
+  }
+  function markSevered(bodies) {
+    const id = ++sevId;
+    for (const b of bodies) b.sev = id;
+    for (const a of OWN.bodies) for (const b of bodies) if (a.sev !== b.sev && selfOverlap(a, b, .01)) SEVIGN.add(a.id < b.id ? a.id + ':' + b.id : b.id + ':' + a.id);
+  }
+  function removeJoint(k) {
+    for (const c of [C[k], H[k]]) if (c) { world.removeConstraint(c); const i = OWN.cons.indexOf(c); if (i >= 0) OWN.cons.splice(i, 1); }
+    C[k] = null; H[k] = null;
+  }
+  function moveJoint(k, newA) {   // re-make k's joint with a new parent body in the same frame
+    const R = RD[k], Q = RD[R.p], a = R.ax, pa = R.j.clone().sub(Q.c), pb = R.j.clone().sub(R.c), hinge = !!H[k];
+    removeJoint(k);
+    const c = new CANNON.ConeTwistConstraint(newA, P[k].b, {
+      pivotA: new CANNON.Vec3(pa.x, pa.y, pa.z), pivotB: new CANNON.Vec3(pb.x, pb.y, pb.z),
+      axisA: new CANNON.Vec3(0, a * Math.cos(R.cr), a * Math.sin(R.cr)), axisB: new CANNON.Vec3(0, a, 0), angle: R.cone, twistAngle: R.tw, maxForce: 1e6
+    });
+    c.collideConnected = false; hingeAdd(c); C[k] = c;
+    if (hinge) hinge4(k, newA);
+  }
+  const bodyT = b => new THREE.Matrix4().compose(V3c(b.position), Q4c(b.quaternion), ONE);
+  function stump(body, atW, nW, r, kind) {   // remembers where the open end is on its body, for the bleeding
+    const lp = new CANNON.Vec3(); body.pointToLocalFrame(new CANNON.Vec3(atW.x, atW.y, atW.z), lp);
+    const ln = new CANNON.Vec3(); body.vectorToLocalFrame(new CANNON.Vec3(nW.x, nW.y, nW.z), ln);
+    const s = { body, lp, ln, r, t: 0, kind, drip: 0, riv: 0, vert: skinBlood.nearest(atW) };
+    STUMPS.push(s); return s;
+  }
+  const torsoCut = k => k === 'chest' || k === 'belly';
+  const RAD = { pelvis: .09, belly: .08, chest: .085, head: .045, uaL: .036, uaR: .036, laL: .028, laR: .028, handL: .024, handR: .024, ulL: .055, ulR: .055, llL: .04, llR: .04, footL: .03, footR: .03 };
+  // blade: a point on the cutting plane and its normal (world). Returns the part cut, or null.
+  function cut(point, normal, o = {}) {
+    if (!slicer) return null;
+    const nb = G.near(point), p0 = nb ? nb.body.part : partAt(point); if (!p0) return null;
+    let n = p0.n;
+    const b = P[n].b, R = RD[n];
+    // where along the part the blade crossed (0 = joint, 1 = far end)
+    const jW = v(0, 0, 0), eW = v(0, 0, 0), q = Qof(b);
+    const axL = R.sh.length >= 2 && /^(ua|la|ul|ll)/.test(n) ? v(R.sh[0][0] - R.sh[1][0], R.sh[0][1] - R.sh[1][1], R.sh[0][2] - R.sh[1][2]).normalize() : null;
+    let L = 0;
+    if (axL) { L = R.j.distanceTo(R.c) * 2; jW.copy(axL).multiplyScalar(-L / 2).applyQuaternion(q).add(Vof(b)); eW.copy(axL).multiplyScalar(L / 2).applyQuaternion(q).add(Vof(b)); }
+    let u = 0;
+    if (axL) { const d = eW.clone().sub(jW); u = clamp(point.clone().sub(jW).dot(d) / d.lengthSq(), 0, 1); }
+    let mode, k;
+    if (n === 'head') { mode = 'joint'; k = 'head'; }
+    else if (n === 'chest') { const lx = point.clone().sub(Vof(b)).applyQuaternion(q.clone().invert()); if (lx.y > .06 && Math.abs(lx.x) < .07) { mode = 'joint'; k = 'head'; } else if (Math.abs(lx.x) > .1) { mode = 'joint'; k = lx.x > 0 ? 'uaL' : 'uaR'; } else { mode = 'joint'; k = 'chest'; } }
+    else if (n === 'belly') { mode = 'joint'; k = 'chest'; }
+    else if (n === 'pelvis') { mode = 'joint'; k = 'belly'; }
+    else if (/^(hand|foot)/.test(n)) { mode = 'joint'; k = n; }
+    else if (u < .18) { mode = 'joint'; k = n; }
+    else if (u > .85) { mode = 'joint'; k = KIDS[n][0]; }
+    else mode = 'mid';
+    if (mode === 'joint' && (!C[k] || P[k].cut && C[k] === null)) return null;
+    if (mode === 'mid' && (P[n].mid || !slicer.SPARE.some(s => !s.used))) { if (!C[KIDS[n][0]]) return null; mode = 'joint'; k = KIDS[n][0]; }
+    const torso = mode === 'joint' && (k === 'chest' || k === 'belly');
+    wake(); if (G.mode !== 'rag') fall(.2);
+    // the cut plane: blade angle, eased towards square across the limb so cuts aren't absurdly long
+    const N = normal.clone().normalize();
+    let P0, axisW;
+    if (mode === 'joint') {
+      const kb = P[k].b, parent = C[k].bodyA;
+      const jk = new CANNON.Vec3(); kb.pointToWorldFrame(C[k].pivotB, jk);
+      P0 = V3c(jk);
+      axisW = Vof(kb).sub(P0).normalize();
+      if (k === 'chest' || k === 'belly') axisW = v(0, 1, 0).applyQuaternion(Qof(kb));
+      if (/^ua/.test(k)) axisW = v(RD[k].side, 0, 0).applyQuaternion(Qof(parent));   // shoulder: cut off sideways
+      P0.addScaledVector(axisW, k === 'head' ? .085 : k === 'chest' || k === 'belly' ? .02 : .012);
+    } else { P0 = jW.clone().lerp(eW, u); axisW = eW.clone().sub(jW).normalize(); }
+    if (N.dot(axisW) < 0) N.negate();
+    N.multiplyScalar(.55).addScaledVector(axisW, .45).normalize();
+    if (N.dot(axisW) < .35) N.addScaledVector(axisW, .35 - N.dot(axisW)).normalize();
+    model.updateMatrixWorld(true);
+    let res, pieceBodies, proxBody, distBody, rr;
+    if (mode === 'joint') {
+      const parts = subtree(k), parentPart = RD[k].p;
+      const S = boneSet(parts, true), X = slicer.boneIndex(P[parentPart].bone), grow = new Set(S);
+      // the shoulder bone sits between chest and arm
+      if (/^ua/.test(k)) { const sh = P[k].bone.parent; if (sh && sh.isBone && sh !== P.chest.bone) grow.add(slicer.boneIndex(sh)); }
+      res = slicer.slice(P0, N, { S, D: slicer.boneIndex(P[k].bone), X, cand: new Set([...grow, X, ...bonesUnder(P[parentPart].bone)]), grow, seed: S,
+        near: { bones: new Set([X, ...bonesUnder(P[parentPart].bone).filter(i => !S.has(i))]), r: torsoCut(k) ? .3 : RAD[k] * 2.2 } });
+      if (!res) return null;
+      proxBody = C[k].bodyA; distBody = P[k].b;
+      removeJoint(k);
+      for (const x of parts) { P[x].cut = true; G.limp[LIMB(x)] = 99; }
+      pieceBodies = parts.map(x => P[x].b);
+      for (const pc of PIECES) if (parts.includes(pc.parent)) pieceBodies.push(pc.b);
+      rr = RAD[k];
+    } else {
+      const sp = slicer.SPARE.find(s => !s.used);
+      const kids = (KIDS[n] || []).flatMap(subtree), S = boneSet(kids, true);
+      const own = slicer.boneIndex(P[n].bone), cand = new Set([...S, own, slicer.boneIndex(P[RD[n].p].bone)]);
+      // the spare bone starts exactly where this part's bone is
+      sp.used = true; sp.B0 = P[n].bone.matrixWorld.clone();
+      sp.bone.matrix.copy(new THREE.Matrix4().copy(model.matrixWorld).invert().multiply(sp.B0)); sp.bone.matrixWorld.copy(sp.B0);
+      skin.skeleton.boneInverses[sp.idx].copy(skin.skeleton.boneInverses[own]);
+      res = slicer.slice(P0, N, { S, D: sp.idx, X: own, cand, grow: new Set([...S, own]), seed: new Set([...S, own]), near: { bones: new Set([slicer.boneIndex(P[RD[n].p].bone)]), r: RAD[n] * 2 } });
+      if (!res) { sp.used = false; return null; }
+      // split the body: near half stays, far half becomes a new body in the same frame
+      const s0 = -L / 2 + u * L, r = R.sh[0][3], m = b.mass;
+      const Xd = new CANNON.Body({ mass: m * (1 - u) + .05, material: PH.M.flesh });
+      Xd.addShape(new CANNON.Sphere(r), new CANNON.Vec3(...axL.clone().multiplyScalar((s0 + L / 2) / 2).toArray()));
+      Xd.position.copy(b.position); Xd.quaternion.copy(b.quaternion); Xd.velocity.copy(b.velocity); Xd.angularVelocity.copy(b.angularVelocity);
+      Xd.linearDamping = b.linearDamping; Xd.angularDamping = b.angularDamping; Xd.allowSleep = false;
+      Xd.pi = b.pi; Xd.part = P[n]; Xd.owner = G; Xd.piece = true;
+      world.addBody(Xd); OWN.bodies.push(Xd);
+      b.shapes.length = b.shapeOffsets.length = b.shapeOrientations.length = 0;
+      b.addShape(new CANNON.Sphere(r), new CANNON.Vec3(...axL.clone().multiplyScalar((-L / 2 + s0) / 2).toArray()));
+      b.mass = Math.max(.1, m * u); b.updateMassProperties(); b.aabbNeedsUpdate = true;
+      Xd.updateMassProperties();
+      for (const kk of KIDS[n] || []) moveJoint(kk, Xd);
+      for (const x of kids) { P[x].cut = true; G.limp[LIMB(x)] = 99; }
+      P[n].mid = true; G.limp[LIMB(n)] = 99;
+      sp.T0inv = bodyT(Xd).invert(); sp.Tnow = new THREE.Matrix4();
+      PIECES.push({ b: Xd, spare: sp, parent: n });
+      proxBody = b; distBody = Xd; pieceBodies = [Xd, ...kids.map(x => P[x].b)];
+      rr = RAD[n];
+    }
+    markSevered(pieceBodies);
+    skinBlood.rebuild();
+    // the piece comes away with the blade
+    const push = (o.dir || N).clone().multiplyScalar(o.force || 1.2);
+    for (const pb of pieceBodies) { pb.velocity.x += push.x + N.x * .6; pb.velocity.y += push.y + N.y * .6 + .5; pb.velocity.z += push.z + N.z * .6; }
+    // gore
+    G.lastCut = res; G.stumps = STUMPS; G.stumps = STUMPS;
+    const C0 = res.center || P0, rad = THREE.MathUtils.clamp(res.radius * .8 || rr, rr * .7, rr * 1.4);
+    stump(proxBody, C0, N, rad, 'prox');
+    stump(distBody, C0, N.clone().negate(), rad, 'dist');
+    blood.burst(C0, N, torso ? 160 : 70, 1.4); blood.burst(C0, N.clone().negate(), torso ? 90 : 40, 1.1);
+    if (gore) {
+      gore.gibs(C0, N, torso ? 26 : 10, torso ? 1.6 : 1);
+      if (!torso) {
+        const pb = mode === 'joint' ? P[RD[k].p].bone : P[n].bone;
+        const db = mode === 'joint' ? P[k].bone : PIECES[PIECES.length - 1].spare.bone;
+        const s1 = gore.boneStub(pb, C0, N, rad); s1.userData.owner = G;
+        model.updateMatrixWorld(true);
+        const s2 = gore.boneStub(db, C0, N.clone().negate(), rad); s2.userData.owner = G;
+      } else gore.guts(proxBody, C0, N, G);
+      if (mode === 'joint' && (k === 'belly' || k === 'chest')) setTimeout(() => G.health > -1 && gore.guts(distBody, C0, N.clone().negate(), G), 120);
+    }
+    skinBlood.splash(skinBlood.nearest(C0), .07, 2);
+    sfx.flesh(); sfx.flesh();
+    // what it does to him
+    const fatal = mode === 'joint' && (k === 'head' || k === 'chest' || k === 'belly');
+    if (fatal) { hurt(1e3); G.cons = 0; }
+    else { hurt(18); G.cons -= .25; if (G.health > 0) sfx.grunt(); }
+    if (/^(ul|ll|foot)/.test(mode === 'joint' ? k : n)) G.noLegs = true;
+    G.cuts++;
+    return mode === 'joint' ? k : n;
+  }
+  // spurting from the open ends; arteries pump while the heart does, the cut-off piece drains in a few seconds
+  function bleedStumps(dt) {
+    let loss = 0;
+    const W = new CANNON.Vec3(), NW = new CANNON.Vec3();
+    for (const s of STUMPS) {
+      s.t += dt;
+      const attached = s.kind === 'prox', pump = attached && G.health > 0 ? 1 : Math.max(0, 1 - (attached ? deadT / 8 : s.t / 5));
+      const flow = Math.max(attached ? .08 : 0, Math.exp(-s.t / (attached ? 26 : 4)));
+      if (pump * flow < .02) continue;
+      s.body.pointToWorldFrame(s.lp, W); s.body.vectorToWorldFrame(s.ln, NW);
+      const at = V3c(W), nn = V3c(NW).normalize();
+      const rate = G.health > 0 ? 1.3 + (100 - G.health) * .015 : 1;
+      const beat = attached ? Math.pow(Math.max(0, Math.sin(s.t * Math.PI * rate)), 6) * pump : .3 * pump;
+      s.drip += dt * (8 + 260 * beat) * flow * Math.min(1.6, s.r / .035);
+      while (s.drip >= 1) {
+        s.drip--;
+        const off = v(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).multiplyScalar(s.r * .4);
+        const sp = rnd(.2, .6) + beat * rnd(1.8, 3.8) * flow;
+        blood.emit(at.clone().add(off), nn.clone().multiplyScalar(sp).add(v(rnd(-.25, .25), rnd(-.15, .25), rnd(-.25, .25))), rnd(.003, .0075));
+      }
+      s.riv += dt * flow * 3 * (.3 + pump); while (s.riv >= 1) { s.riv--; skinBlood.feed(s.vert, rnd(.4, .8)); }
+      if (at.y < .35 && Math.random() < dt * 8 * flow) blood.pool(at.x + rnd(-.1, .1), at.z + rnd(-.1, .1), rnd(.08, .2) * (.5 + flow));
+      if (attached) loss += 3.2 * flow * pump * Math.min(2, s.r / .035);
+    }
+    if (G.health > 0 && loss > 0) hurt(loss * dt);
   }
 
   /* ---------- dragging him around ---------- */
@@ -1063,8 +1272,33 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn) {
 
 
   G.spawnAt = s => { spawn = s; reset(); };
-  G.hit = hit; G.reset = reset; G.grab = grabAt; G.moveGrab = moveGrab; G.release = release;
+  G.hit = hit; G.cut = cut; G.reset = reset; G.grab = grabAt; G.moveGrab = moveGrab; G.release = release;
   G.grabbing = () => !!grab;
+  // nearest physical surface of his body to a point: { d (m, negative = inside), body, point on surface }
+  const NB = new CANNON.Vec3();
+  // (limb bodies are capsules: two spheres and the segment between them)
+  const NA = new CANNON.Vec3();
+  G.near = pt => {
+    let best = null;
+    const test = (b, x, y, z, r) => {
+      const dx = pt.x - x, dy = pt.y - y, dz = pt.z - z, L = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6, d = L - r;
+      if (!best || d < best.d) best = { d, body: b, point: v(x + dx / L * r, y + dy / L * r, z + dz / L * r), n: v(dx / L, dy / L, dz / L) };
+    };
+    for (const b of OWN.bodies) {
+      const ns = b.shapes.length;
+      for (let i = 0; i < ns; i++) {
+        b.quaternion.vmult(b.shapeOffsets[i], NB); NB.vadd(b.position, NB);
+        test(b, NB.x, NB.y, NB.z, b.shapes[i].radius);
+        if (i === 1 && Math.abs(b.shapes[0].radius - b.shapes[1].radius) < .01) {
+          b.quaternion.vmult(b.shapeOffsets[0], NA); NA.vadd(b.position, NA);
+          const ex = NB.x - NA.x, ey = NB.y - NA.y, ez = NB.z - NA.z, l2 = ex * ex + ey * ey + ez * ez;
+          const t = l2 > 0 ? clamp(((pt.x - NA.x) * ex + (pt.y - NA.y) * ey + (pt.z - NA.z) * ez) / l2, 0, 1) : 0;
+          test(b, NA.x + ex * t, NA.y + ey * t, NA.z + ez * t, b.shapes[1].radius);
+        }
+      }
+    }
+    return best;
+  };
   G.dispose = () => { dropRag(); for (const w of G.wounds) w.mesh.parent && w.mesh.parent.remove(w.mesh); };
   G.debug = () => ({ jointFix, realism, postRag, ragMuscles, C, mode: G.mode, balance, com: com.clone(), vel: vel.clone(), feet, step, TG, RAGN, strength, devT, brace, lying: G.lying, rise, roll, sleeping, OWN });
   G.label = () => G.mode === 'rag' ? (G.health <= 0 ? 'dead' : grab ? 'grabbed' : G.cons < .3 ? 'knocked out' : frx ? 'falling' : roll ? (roll.sit ? 'sitting up' : 'rolling over') : 'down') :

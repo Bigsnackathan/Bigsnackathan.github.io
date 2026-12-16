@@ -67,3 +67,8 @@ button.on { background: #6e0a10; border-color: #d2333b; }
 #panel label.chk { display: flex; gap: 8px; margin-bottom: 12px; }
 @media (max-width: 560px) { #panel { left: 12px; right: 12px; width: auto; max-height: 46%; } #dbgText { font-size: 8.5px; top: calc(76px + env(safe-area-inset-top)); } }
 #tune.on { background: #6e0a10; border-color: #d2333b; color: var(--ink); text-decoration: none; }
+
+canvas[data-tool="slice"] { cursor: crosshair; }
+#trail { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
+#trail polyline { fill: none; stroke: #e8e8e8; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; opacity: .85; filter: drop-shadow(0 0 4px rgba(255,60,60,.7)); }
+#vrbtn { position: fixed; right: 14px; top: calc(54px + env(safe-area-inset-top)); z-index: 6; font: 600 12px/1 inherit; letter-spacing: .12em; padding: 10px 14px; background: #e8e8e8; color: #111; border: 0; border-radius: 3px; cursor: pointer; }
