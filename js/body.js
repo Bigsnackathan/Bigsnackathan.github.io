@@ -657,7 +657,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   function ragMuscles(dt) {
     const o = rpo; rpo = null;
     let Kp, Kd, pose = LIMP;
-    if (G.health <= 0) { Kp = 1.6 * Math.max(.35, 1 - deadT / 40); Kd = 3.2; }
+    if (G.health <= 0) { Kp = .6 * Math.max(.2, 1 - deadT / 4); Kd = 2.2; }
     else if (G.cons < .25) { Kp = 2; Kd = 3.6; }
     else { Kp = (6 + 4 * clamp((G.cons * 100 - 30) / 60, 0, 1)) * clamp(G.health / 100 * 1.44, .35, 1); Kd = 7; pose = RP(Object.assign({}, toneFor(), o || {})); }
     const str = (o && o.str) || 1;
@@ -988,11 +988,12 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   // kind: 'shot' (entry + exit wound) or 'punch' (no wound)
   function hit(point, normal, dir, o = {}) {
     const kind = o.kind || 'shot';
-    const p = partAt(point);
+    const nh0 = G.near(point), p = nh0 && nh0.d < .05 ? P[nh0.body.part.n] : partAt(point);
     const wasUp = G.mode === 'idle' || G.mode === 'stumble';
     p.weak = .9; if (p.par) P[p.par].weak = Math.max(P[p.par].weak, .4);
     if (kind === 'shot') {
-      if (!p.cut) hurt(DMG[p.n] || 11);
+      if (p.n === 'head' && !p.cut) { G.cons = 0; hurt(1e3); }   // through the brain: lights out, no reflexes
+      else if (!p.cut) hurt(DMG[p.n] || 11);
       addWound(point, normal, p, o.vert, p.n === 'head');
       blood.burst(point, normal, p.n === 'head' ? 45 : 26, .55);
       if (o.exit) {   // the exit wound throws the most blood, out of the back
@@ -1382,8 +1383,11 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   }
 
   /* ---------- dragging him around ---------- */
+  const GRAB_UP = 320, GRAB_DOWN = 520;   // newtons: a hand on a standing man vs dragging a body
+  function setGrabForce(f) { if (grab) for (const eq of grab.con.equations) { eq.maxForce = f; eq.minForce = -f; } }
   function grabAt(point) {
-    wake(); toRagNow();
+    wake();
+    if (G.mode === 'idle') { G.mode = 'stumble'; calmT = 0; }
     const nn = G.near(point), p = nn && nn.d < .08 ? nn.body.part : partAt(point), b = nn && nn.d < .08 ? nn.body : bodyOf(p);
     kin = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, collisionFilterGroup: 0, collisionFilterMask: 0 });
     kin.position.set(point.x, point.y, point.z);
@@ -1393,8 +1397,9 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     con.collideConnected = false;
     world.addConstraint(con);
     grab = { con, p: b.part, target: point.clone() };
+    setGrabForce(G.mode === 'rag' ? GRAB_DOWN : GRAB_UP);
     downT = 0;
-    sfx.grunt();
+    if (G.mode === 'rag') sfx.grunt();
     return p.n;
   }
   function moveGrab(target) {
@@ -1408,8 +1413,21 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     world.removeConstraint(grab.con); world.removeBody(kin);
     grab = null; kin = null; downT = 0;
   }
+  let pullT = 0;
   function steerGrab(dt) {
     if (!grab || dt <= 0) return;
+    setGrabForce(G.mode === 'rag' ? GRAB_DOWN : GRAB_UP);
+    if (G.mode !== 'rag') {
+      // a pull on a standing man goes into his balance: he leans and steps toward it, and if he can't keep up, over he goes
+      const w = new CANNON.Vec3(); grab.con.bodyA.pointToWorldFrame(grab.con.pivotA, w);
+      const ex = grab.target.x - w.x, ey = grab.target.y - w.y, ez = grab.target.z - w.z, e = Math.hypot(ex, ez);
+      const F = Math.min(GRAB_UP, Math.hypot(ex, ey, ez) * 2400);   // newtons on him, as the hand pulls
+      if (e > .01) { vel.x += ex / e * F / 70 * dt * (e / Math.hypot(ex, ey, ez)); vel.z += ez / e * F / 70 * dt * (e / Math.hypot(ex, ey, ez)); balance -= F / GRAB_UP * dt * .35; }
+      // being towed faster than he can step trips him
+      const tow = Math.hypot(vel.x, vel.z); if (tow > .8) balance -= (tow - .8) * dt * 3.2;
+      pullT = e > .3 ? pullT + dt : Math.max(0, pullT - dt);
+      if (pullT > .35) { G.why = 'pulled over'; fall(.6); pullT = 0; }
+    }
     if (grab.p.n === 'jaw' && C.jaw && grab.con.bodyA === P.jaw.b) {
       const w = new CANNON.Vec3(); grab.con.bodyA.pointToWorldFrame(grab.con.pivotA, w);
       const err = Math.hypot(grab.target.x - w.x, grab.target.y - w.y, grab.target.z - w.z);
