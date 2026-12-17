@@ -65,9 +65,49 @@
     ['ORGANS', n => /^(Organ|Circ|Eye_)/.test(n)],
   ];
   function showLayer() {
-    for (const g of guys) for (const m of g.meshes) m.obj.visible = layers[layer][1](m.name);
+    // once he's been cut open, what's inside him is there to see
+    for (const g of guys) for (const m of g.meshes) m.obj.visible = layers[layer][1](m.name) || (layer === 0 && g.insides && /^(Anatomy|Organ|Circ)/.test(m.name));
+    for (const g of guys) if (g.stencil) g.stencil.visible = layer === 0;   // in x-ray the anatomy is shown whole
     $('xray').textContent = layers[layer][0];
     $('xray').classList.toggle('on', layer > 0);
+  }
+
+  // outer skin faces (this model's outside is wound as back faces), depth-equal to the drawn skin: stencil = 1
+  const STENCIL_MAT = new THREE.MeshBasicMaterial({ skinning: true, side: THREE.BackSide, colorWrite: false, depthWrite: false, depthFunc: THREE.LessEqualDepth,
+    stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp, stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp });
+  STENCIL_MAT.polygonOffset = true; STENCIL_MAT.polygonOffsetFactor = -1; STENCIL_MAT.polygonOffsetUnits = -1;
+  function insideOnly(m) {
+    if (!m || m.userData.insideOnly) return; m.userData.insideOnly = true;
+    m.stencilWrite = true; m.stencilRef = 1; m.stencilFunc = THREE.NotEqualStencilFunc;
+    m.stencilFail = m.stencilZFail = m.stencilZPass = THREE.KeepStencilOp;
+  }
+
+  /* ---------- what the inside of him looks like where it's cut ---------- */
+  const CAPS = {};
+  function capTex(draw) { const c = document.createElement('canvas'); c.width = c.height = 256; draw(c.getContext('2d'), 128); const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; return t; }
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  function capFor(name) {
+    const key = /Skeleton|Teeth/.test(name) ? 'bone' : /Muscles/.test(name) ? 'muscle' : name;
+    if (CAPS[key]) return CAPS[key];
+    let m;
+    if (key === 'bone') m = new THREE.MeshStandardMaterial({ roughness: .55, skinning: true, side: THREE.DoubleSide, map: capTex((g, C) => {
+      g.fillStyle = '#e8dfc8'; g.fillRect(0, 0, 256, 256);                                    // dense outer bone
+      const sp = g.createRadialGradient(C, C, 10, C, C, 90); sp.addColorStop(0, '#7a1a16'); sp.addColorStop(.55, '#a8473a'); sp.addColorStop(1, '#cdb08a');
+      g.fillStyle = sp; g.beginPath(); g.arc(C, C, 92, 0, 7); g.fill();                        // spongy bone and red marrow
+      for (let i = 0; i < 260; i++) { g.fillStyle = `rgba(${90 + rnd(0, 60) | 0},${20 + rnd(0, 30) | 0},20,${rnd(.3, .7)})`; const a = rnd(0, 6.3), r = Math.sqrt(Math.random()) * 88; g.fillRect(C + Math.cos(a) * r, C + Math.sin(a) * r, rnd(2, 5), rnd(2, 5)); }
+    }) });
+    else if (key === 'muscle') m = new THREE.MeshStandardMaterial({ roughness: .28, skinning: true, side: THREE.DoubleSide, map: capTex((g, C) => {
+      g.fillStyle = '#6a0b12'; g.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 1400; i++) { g.fillStyle = Math.random() < .5 ? `rgba(30,0,4,${rnd(.2, .5)})` : `rgba(160,40,44,${rnd(.1, .3)})`; g.fillRect(rnd(0, 256), rnd(0, 256), rnd(1, 3), rnd(1, 3)); }   // fibres end-on
+      g.strokeStyle = 'rgba(210,170,150,.35)'; g.lineWidth = 1.5;
+      for (let i = 0; i < 10; i++) { g.beginPath(); g.moveTo(rnd(0, 256), rnd(0, 256)); g.bezierCurveTo(rnd(0, 256), rnd(0, 256), rnd(0, 256), rnd(0, 256), rnd(0, 256), rnd(0, 256)); g.stroke(); }   // fascia between muscles
+    }) });
+    else {   // organs, vessels, eyes: their own colour, a little darker and wet inside
+      const mesh = []; scene.traverse(o => { if (o.name === name && o.material) mesh.push(o); });
+      const base = mesh.length ? (Array.isArray(mesh[0].material) ? mesh[0].material[0] : mesh[0].material).color.clone() : new THREE.Color(0x8a2020);
+      m = new THREE.MeshStandardMaterial({ color: base.multiplyScalar(.75), roughness: .25, skinning: true, side: THREE.DoubleSide });
+    }
+    return CAPS[key] = m;
   }
 
   /* ---------- characters ---------- */
@@ -88,10 +128,22 @@
     skin.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e3); skin.geometry.boundingBox = null;
     skin.material.envMap = blood.ENV; skin.material.envMapIntensity = .35;
     scene.add(model);
-    const slicer = makeSlicer(model, skin);   // before the skin blood: it swaps in its own copy of the mesh
+    const slicer = makeSlicer(model, skin, { ring: true });   // before the skin blood: it swaps in its own copy of the mesh
+    // everything under the skin (skeleton, muscles, organs, vessels, teeth) and the eyes and brows is cut by the same blade
+    const subs = [];
+    model.traverse(o => { if (o.isSkinnedMesh && o !== skin) subs.push(o); });
+    const subSlicers = subs.map(o => { if (!/^Eye/.test(o.name)) o.castShadow = false; return makeSlicer(model, o, { share: slicer, capMat: capFor(o.name) }); });
+    // the anatomy only shows where his outer skin isn't covering it (through cuts and holes), never poking through:
+    // a second, invisible pass of the outer skin marks the pixels it covers in the stencil buffer
+    const stencil = new THREE.SkinnedMesh(skin.geometry, [STENCIL_MAT]);
+    stencil.bind(skin.skeleton, skin.bindMatrix); stencil.renderOrder = 1; stencil.frustumCulled = false;
+    stencil.raycast = () => {};
+    skin.parent.add(stencil);
+    for (const o of subs) if (/^(Anatomy|Organ|Circ)/.test(o.name)) { o.renderOrder = 2; for (const m of o.material) insideOnly(m); }
     const sb = makeSkinBlood(skin, blood);
-    const g = makeGuy(model, scene, blood, sb, sfx, ROOM, PH, SPAWN[i % SPAWN.length], { slicer, gore, skin });
-    Object.assign(g, { skin, meshes, skinBlood: sb, idx: i, slicer });
+    let g;
+    g = makeGuy(model, scene, blood, sb, sfx, ROOM, PH, SPAWN[i % SPAWN.length], { slicer, gore, skin, subs: subSlicers, reveal: () => showLayer() });
+    Object.assign(g, { skin, meshes, skinBlood: sb, idx: i, slicer, stencil });
     skin.userData.guy = g;
     return g;
   }
@@ -491,7 +543,7 @@
     const sdt = dt * timeScale;
     for (const g of guys) g.pre(sdt);
     PH.step(sdt);
-    for (const g of guys) { g.post(sdt); g.skinBlood.update(sdt); }
+    for (const g of guys) { g.post(sdt); g.skinBlood.update(sdt); g.stencil.geometry = g.skin.geometry; }
     if (sel) {
       const p = sel.P.pelvis.jw;
       if (follow) focus.lerp(tmp.set(p.x, Math.max(.45, p.y * .75 + .3), p.z), 1 - Math.exp(-3 * dt));

@@ -4,7 +4,7 @@
    swing-twist joint limits, and muscles that brace, curl, clutch wounds, writhe, and fade when he dies.
    Joint friction, spin cap and local muscle give are adapted from Blacktop Knuckles (ragdoll-overhaul.js). */
 function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
-  ext = ext || {}; const slicer = ext.slicer, gore = ext.gore, skin = ext.skin;
+  ext = ext || {}; const slicer = ext.slicer, gore = ext.gore, skin = ext.skin, subs = ext.subs || [];
   spawn = spawn || { x: 0, z: 0, h: 0 };
   const V3 = THREE.Vector3, Q4 = THREE.Quaternion, clamp = THREE.MathUtils.clamp;
   const rnd = (a, b) => a + Math.random() * (b - a);
@@ -122,7 +122,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     for (const p of ORDER) p.cut = false;
     for (const n of RAGN) H[n] = null;
     if (gore) gore.clear(G);
-    if (slicer) { slicer.reset(); skinBlood.rebuild(); }
+    if (slicer) { slicer.reset(); for (const sub of subs) sub.reset(); skinBlood.rebuild(); }
+    if (G.insides) { G.insides = false; ext.reveal && ext.reveal(); }
     for (const b of bones) { b.o.position.copy(b.p); b.o.quaternion.copy(b.q); }
     for (const p of ORDER) { p.D.identity(); p.jw.copy(p.j); p.weak = 0; }
     for (const t of 'LR') { P['ua' + t].D.copy(R0['ua' + t]); P['la' + t].D.copy(R0['la' + t]); }
@@ -1165,7 +1166,13 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       for (const i of bodyBones(b).bones) sideOf.set(i, sd);
     }
     slicerFrame.n++;
-    const res = slicer.cut(entries.map(e => ({ bones: e.bones, keep: e.keep, spare: e.spare, main: e.main })), sideOf);
+    const ents = entries.map(e => ({ bones: e.bones, keep: e.keep, spare: e.spare, main: e.main }));
+    const res = slicer.cut(ents, sideOf);
+    for (const sub of subs) {   // bone, muscle, organs, vessels: the same cut (skipped where the blade didn't reach them)
+      const st = sub.classify(P0, N, ents.map(e => ({ bones: e.bones })));
+      if (st.some(x => x.pos > 0 && x.neg > 0)) sub.cut(ents, sideOf);
+    }
+    reveal();
     G.lastCut = res; G.stumps = STUMPS;
     // split the physics bodies
     const fresh = [];
@@ -1248,6 +1255,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     const grp = new Map(), id = new Map(); OWN.bodies.forEach((b, k) => { id.set(b, k); for (const i of bodyBones(b).bones) grp.set(i, k); });
     const adj = new Set(); for (const n of RAGN) if (C[n]) { const x = id.get(C[n].bodyA), y = id.get(C[n].bodyB); adj.add(x < y ? x * 4096 + y : y * 4096 + x); }
     slicer.unstretch(grp, adj);
+    for (const sub of subs) sub.unstretch(grp, adj);
   }
 
   /* ---------- the jaw: broken by a hard punch, a shot, or wrenching it; then it can be ripped off ---------- */
@@ -1311,10 +1319,13 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     regroup(); cleanSkin();
   }
   G.ghost = ghost;
+  function reveal() { if (!G.insides) { G.insides = true; ext.reveal && ext.reveal(); } }
   function hole(poly, cam, Wd, Hd) {
     if (!slicer) return null;
     wake(); if (G.mode !== 'rag') fall(.15);
     const res = slicer.hole(poly, cam, Wd, Hd); slicerFrame.n++;
+    for (const sub of subs) sub.hole(poly, cam, Wd, Hd);
+    reveal();
     if (!res.removed) return null;
     cleanSkin(); skinBlood.rebuild(); skinBlood.soak(res.edge, 1.3, 2);
     const avg = l => l.reduce((a, p) => a.add(p), new V3()).divideScalar(Math.max(1, l.length));

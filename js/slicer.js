@@ -9,7 +9,8 @@
    5. Both open faces get a cap (skin rim, fat, muscle, bone and marrow), skinned to their own side so they move with it.
    Pieces can be cut again. reset() restores the original mesh. */
 const slicerFrame = { n: 0 };   // bumped once per frame by the game loop
-function makeSlicer(model, skin) {
+function makeSlicer(model, skin, opts) {
+  opts = opts || {}; const share = opts.share;
   const V3 = THREE.Vector3, M4 = THREE.Matrix4;
   const original = skin.geometry;
   let geo = original.clone();
@@ -17,17 +18,18 @@ function makeSlicer(model, skin) {
   geo.boundingSphere = new THREE.Sphere(new V3(), 1e3); geo.boundingBox = null;
 
   // spare bones for pieces of a part cut through the middle
-  const sk = skin.skeleton, base = sk.bones.length, SPARE = [];
-  for (let i = 0; i < 40; i++) {
+  // (anatomy meshes share the skin's skeleton and spare bones, so one cut moves every layer the same way)
+  const sk = skin.skeleton, base = sk.bones.length, SPARE = share ? share.SPARE : [];
+  if (!share) for (let i = 0; i < 40; i++) {
     const b = new THREE.Bone(); b.name = 'CutPiece' + i; b.matrixAutoUpdate = false; model.add(b);
     SPARE.push({ bone: b, idx: base + i, used: false });
   }
-  const nsk = new THREE.Skeleton(sk.bones.concat(SPARE.map(s => s.bone)), sk.boneInverses.concat(SPARE.map(() => new M4())));
+  const nsk = share ? share.skeleton : new THREE.Skeleton(sk.bones.concat(SPARE.map(s => s.bone)), sk.boneInverses.concat(SPARE.map(() => new M4())));
   skin.bind(nsk, skin.bindMatrix);
   const boneIndex = b => skin.skeleton.bones.indexOf(b);
 
   // the cut face
-  const fleshTex = (() => {
+  const fleshTex = share ? null : (() => {
     const c = document.createElement('canvas'); c.width = c.height = 512;
     const g = c.getContext('2d'), C = 256, rnd = (a, b) => a + Math.random() * (b - a);
     g.fillStyle = '#2a0306'; g.fillRect(0, 0, 512, 512);
@@ -50,7 +52,7 @@ function makeSlicer(model, skin) {
     ring(50, '#d8ccb0', .05); ring(42, '#c4b392', .05); ring(30, '#5a0c10', .1); ring(20, '#3a0508', .1);   // bone, marrow
     const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; return t;
   })();
-  const fleshMat = new THREE.MeshStandardMaterial({ map: fleshTex, roughness: .2, metalness: 0, skinning: true, side: THREE.DoubleSide });
+  const fleshMat = opts.capMat || new THREE.MeshStandardMaterial({ map: fleshTex, roughness: .2, metalness: 0, skinning: true, side: THREE.DoubleSide });
   const skinMat = Array.isArray(skin.material) ? skin.material[0] : skin.material;
   skin.material = [skinMat, fleshMat];
 
@@ -261,7 +263,18 @@ function makeSlicer(model, skin) {
           for (let k = 0; k < 4; k++) { cap.si.push(SI[src * 4 + k]); cap.sw.push(SW[src * 4 + k]); }
           return capBase++;
         };
-        const dent = radius * .14; bc[0] -= nb.x * dent; bc[1] -= nb.y * dent; bc[2] -= nb.z * dent;   // the meat sinks a little
+        const dent = opts.ring ? 0 : radius * .14; bc[0] -= nb.x * dent; bc[1] -= nb.y * dent; bc[2] -= nb.z * dent;   // the meat sinks a little
+        if (opts.ring) {   // the skin's face: a rim of skin and fat; inside it, the cut anatomy shows
+          const w = Math.min(.014, radius * .4);
+          const inner = (e) => { const bp = posOf(e[key]), dx = bc[0] - bp[0], dy = bc[1] - bp[1], dz = bc[2] - bp[2], l = Math.hypot(dx, dy, dz) || 1, k = Math.min(.85, w / l);
+            const wp = e.w.clone().lerp(center, Math.min(.85, w / (e.w.distanceTo(center) || 1))); return pushV([bp[0] + dx * k, bp[1] + dy * k, bp[2] + dz * k], wp, e[key]); };
+          for (const [a, b] of L) {
+            const ia = pushV(posOf(a[key]), a.w, a[key]), ib = pushV(posOf(b[key]), b.w, b[key]), ja = inner(a), jb = inner(b);
+            const f = a.w.clone().sub(center).cross(b.w.clone().sub(center)).dot(N) * sign;
+            if (f >= 0) { push3(capTris, ia, ib, jb); push3(capTris, ia, jb, ja); } else { push3(capTris, ib, ia, ja); push3(capTris, ib, ja, jb); }
+          }
+          continue;
+        }
         const c = pushV(bc, center, L[0][0][key]);
         for (const [a, b] of L) {
           const ia = pushV(posOf(a[key]), a.w, a[key]), ib = pushV(posOf(b[key]), b.w, b[key]);
@@ -384,7 +397,7 @@ function makeSlicer(model, skin) {
         acc = (acc + L) % step;
       }
     }
-    const walls = ring.map(([x, y]) => { const s = surfaces(x, y); return s.length >= 2 ? [s[0], s[s.length > 2 && s[1].d - s[0].d < .03 ? 2 : 1]] : null; });
+    const walls = share ? [] : ring.map(([x, y]) => { const s = surfaces(x, y); return s.length >= 2 ? [s[0], s[s.length > 2 && s[1].d - s[0].d < .03 ? 2 : 1]] : null; });
     // split triangles on the loop's edge; keep only the outside
     const add = {}; for (const k of names) add[k] = [];
     let count = n; const ec = new Map();
@@ -435,22 +448,26 @@ function makeSlicer(model, skin) {
     }
     const wallTris = [];
     const R = ring.length;
-    const vf = [], vb = [];
+    const vf = [], vb = [], vf2 = [], vb2 = [];
     for (let i = 0; i < R; i++) {
-      const w = walls[i]; if (!w) { vf.push(-1); vb.push(-1); continue; }
+      const w = walls[i]; if (!w) { vf.push(-1); vb.push(-1); vf2.push(-1); vb2.push(-1); continue; }
       const ang = Math.atan2(ring[i][1] - cy0, ring[i][0] - cx0);
       const front = w[0].p, back = w[1].p, mid = front.clone().add(back).multiplyScalar(.5);
       // inward: towards the loop's centre line, across the tunnel
       const cen = new V3(); { const rays = [ring[(i + (R >> 1)) % R]]; const o = walls[(i + (R >> 1)) % R]; if (o) cen.copy(o[0].p).add(o[1].p).multiplyScalar(.5); else cen.copy(mid); }
       const inward = cen.clone().sub(mid); inward.addScaledVector(back.clone().sub(front).normalize(), -inward.dot(back.clone().sub(front).normalize())); if (inward.lengthSq() < 1e-8) inward.set(0, 1, 0); inward.normalize();
-      const u = .5 + .42 * Math.cos(ang), r2 = .42;
+      const u = .5 + .49 * Math.cos(ang), r2 = .49;
+      const dir = back.clone().sub(front), th = dir.length(); dir.divideScalar(th || 1);
+      const dd = Math.min(.016, th * .45);
       vf.push(wallVert(w[0], inward, u, .5 + r2 * Math.sin(ang)));
-      vb.push(wallVert(w[1], inward, .5 + .28 * Math.cos(ang), .5 + .28 * Math.sin(ang)));
+      vb.push(wallVert(w[1], inward, u, .5 + r2 * Math.sin(ang)));
+      vf2.push(wallVert({ p: front.clone().addScaledVector(dir, dd), v: w[0].v }, inward, .5 + .41 * Math.cos(ang), .5 + .41 * Math.sin(ang)));
+      vb2.push(wallVert({ p: back.clone().addScaledVector(dir, -dd), v: w[1].v }, inward, .5 + .41 * Math.cos(ang), .5 + .41 * Math.sin(ang)));
     }
     for (let i = 0; i < R; i++) {
       const j = (i + 1) % R; if (vf[i] < 0 || vf[j] < 0) continue;
       if (walls[i][0].p.distanceTo(walls[j][0].p) > .06 || walls[i][1].p.distanceTo(walls[j][1].p) > .06) continue;   // the loop left the body here
-      wallTris.push(vf[i], vb[i], vf[j], vf[j], vb[i], vb[j]);
+      wallTris.push(vf[i], vf2[i], vf[j], vf[j], vf2[i], vf2[j], vb[i], vb2[i], vb[j], vb[j], vb2[i], vb2[j]);
     }
     for (let t = 0; t < wallTris.length; t += 3) push3(capTris, wallTris[t], wallTris[t + 1], wallTris[t + 2]);
     // assemble
@@ -487,7 +504,7 @@ function makeSlicer(model, skin) {
     RC = { geo, P }; rcStamp = stamp;
     return RC;
   }
-  skin.raycast = function (raycaster, intersects) {
+  if (!share) skin.raycast = function (raycaster, intersects) {
     const { P } = rcPositions(), ray = raycaster.ray, o = ray.origin, d = ray.direction, idx = geo.index.array;
     const groups = geo.groups, end = groups.length > 1 ? groups[1].start + groups[1].count : idx.length;
     let best = null;
@@ -524,5 +541,5 @@ function makeSlicer(model, skin) {
     geo.boundingSphere = new THREE.Sphere(new V3(), 1e3); geo.boundingBox = null;
     for (const s of SPARE) { s.used = false; s.T0inv = null; s.bone.matrix.identity(); }
   }
-  return { classify, cut, hole, unstretch, mixed, spare, driveSpare, reset, boneIndex, SPARE, get geometry() { return geo; } };
+  return { classify, cut, hole, unstretch, mixed, spare, driveSpare, reset, boneIndex, SPARE, skeleton: nsk, mesh: skin, get geometry() { return geo; } };
 }

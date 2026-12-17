@@ -48,6 +48,11 @@ torso, a hand in half, a severed leg into three.
 - Draw a closed loop on him and it punches a hole straight through, along your view: the skin inside the loop is removed
   front and back, the tunnel is lined with flesh, blood and chunks blow out of the back, and any limb the loop covers
   right across comes off. Through the head or chest is fatal.
+- Real anatomy inside: his skeleton, muscles, organs (brain, heart, lungs, liver, stomach, intestines, kidneys),
+  arteries and veins are cut by the same blade. A cut shows a rim of skin and fat with the cut bone (cortex, spongy bone,
+  marrow), muscle, vessels and organs inside it; a hole shows the ribs, muscle and organs it went through. The anatomy is
+  only drawn where his outer skin isn't covering it (a stencil pass), so nothing shows through the skin, and only once
+  he's been cut, so uncut bodies cost nothing extra.
 - The jaw is its own body part, hinged under the skull. A hard punch to the chin or a shot breaks it (it hangs loose and
   the mouth bleeds); grab it and wrench it and it breaks, keep pulling and it rips off. It can be cut like anything else.
 - A swipe follows your stroke: every turn starts a new cut, so a zig-zag cuts a zig-zag. A body part is only cut through
