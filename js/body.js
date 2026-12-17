@@ -962,12 +962,17 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     G.health = Math.max(0, G.health - dmg);
     if (G.health <= 0) { G.kills++; sfx.death(); deadT = 0; if (G.mode !== 'rag') toRagNow(); }
   }
-  function addWound(point, normal, p, vert, big) {
+  function addWound(point, normal, p, vert, big, slash) {
     const mesh = new THREE.Mesh(holeGeo, holeMat);
     mesh.position.copy(point);
     mesh.quaternion.setFromUnitVectors(v(0, 0, 1), normal);
     const r = big ? .011 : .0075;
     mesh.scale.set(r, r, r * .45);
+    if (slash) {   // a slash: long and thin, lying along the blade's path
+      const t = slash.dir.clone().addScaledVector(normal, -slash.dir.dot(normal)).normalize();
+      if (t.lengthSq() > .5) { const y = normal.clone().cross(t); mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(t, y, normal)); }
+      mesh.scale.set(slash.len / 2, .0045, .006);
+    }
     scene.add(mesh); mesh.updateMatrixWorld();
     p.bone.attach(mesh);
     const local = point.clone().sub(partCenter(p)).applyQuaternion(p.D.clone().invert());
@@ -1114,6 +1119,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       // only what the blade actually touched: the body it hit, and anything else right there (both sides of a joint)
       const close = points.some(p => { const nn = G.near(p); return nn && (nn.body === b || bodyDist(b, p) < Math.min(reach, Math.max(.02, nn.d + .025))); });
       if (!close) continue;
+      if (o.only && !o.only.has(b)) continue;
       cands.push(Object.assign({ b }, bodyBones(b)));
     }
     // a blade through the torso carries on into the next torso segment if the plane runs through it there too
@@ -1125,7 +1131,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
         if (!other || !torsoN(other.part.n) || cands.some(x => x.b === other)) continue;
         let lo = 1e9, hi = -1e9;
         for (let i = 0; i < other.shapes.length; i++) { other.quaternion.vmult(other.shapeOffsets[i], SW); SW.vadd(other.position, SW); const d = (SW.x - P0.x) * N.x + (SW.y - P0.y) * N.y + (SW.z - P0.z) * N.z, r = other.shapes[i].radius; lo = Math.min(lo, d - r); hi = Math.max(hi, d + r); }
-        if (lo < 0 && hi > 0 && points.some(p => bodyDist(other, p) < .2)) cands.push(Object.assign({ b: other }, bodyBones(other)));
+        if (lo < 0 && hi > 0 && (!o.only || o.only.has(other)) && points.some(p => bodyDist(other, p) < .2)) cands.push(Object.assign({ b: other }, bodyBones(other)));
       }
     }
     if (!cands.length) return null;
@@ -1272,6 +1278,29 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   }
   G.breakJaw = breakJaw; G.ripJaw = ripJaw;
 
+  // a blade that didn't go all the way through: a bleeding slash in the skin, no severing
+  function gash(points, dir) {
+    if (!points.length) return null;
+    wake();
+    const d = dir.clone().normalize(); let made = 0, last = null;
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      if (last && p.distanceTo(last) < .03) continue;
+      const nx = points[Math.min(points.length - 1, i + 1)], len = clamp(nx && nx !== p ? nx.distanceTo(p) * 1.3 : .035, .025, .06);
+      const nb = G.near(p), part = nb && nb.d < .08 ? nb.body.part : partAt(p), n = nb ? nb.n.clone() : d.clone().negate();
+      const w = addWound(p, n, P[part.n] || part, null, false, { dir: d, len });
+      w.gash = true; skinBlood.splash(w.vert, .05, 2);
+      blood.burst(p, n.clone().add(d.clone().multiplyScalar(.6)).normalize(), 10, .7);
+      last = p; made++;
+    }
+    const mid = points[points.length >> 1], nb = G.near(mid);
+    hurt(3 + made * 3); G.cons -= .03 * made;
+    if (nb) { const rn = nb.body.part.n; react(rn, d, clamp(.25 + made * .06, .2, .7)); if (G.mode === 'idle' || G.mode === 'stumble') { G.mode = 'stumble'; vel.addScaledVector(d.clone().setY(0).normalize(), .25); balance -= .08 * made; } }
+    sfx.flesh(); if (G.health > 0 && made > 2) sfx.grunt();
+    return made;
+  }
+  G.gash = gash;
+
   function bodyDist(b, p) {   // distance from a point to one body's surface
     let best = 1e9;
     for (let i = 0; i < b.shapes.length; i++) { b.quaternion.vmult(b.shapeOffsets[i], SW); SW.vadd(b.position, SW); best = Math.min(best, Math.hypot(p.x - SW.x, p.y - SW.y, p.z - SW.z) - b.shapes[i].radius); }
@@ -1381,6 +1410,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   G.spawnAt = s => { spawn = s; reset(); };
   G.hit = hit; G.cut = cut; G.reset = reset; G.grab = grabAt; G.moveGrab = moveGrab; G.release = release;
   G.grabbing = () => !!grab;
+  G.bodies = () => OWN.bodies;
   // nearest physical surface of his body to a point: { d (m, negative = inside), body, point on surface }
   const NB = new CANNON.Vec3();
   // (limb bodies are capsules: two spheres and the segment between them)

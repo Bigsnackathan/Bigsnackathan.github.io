@@ -227,6 +227,7 @@
     const secs = Math.max(.03, (pts[pts.length - 1][2] - pts[0][2]) / 1000), speed = Math.min(2.5, total / innerHeight / secs);
     const skins = guys.map(g => g.skin);
     const hits = R.map(p => { const h = rayAt(p[0], p[1]).intersectObjects(skins, false)[0]; return h ? { g: h.object.userData.guy, p: h.point.clone() } : null; });
+    swipeHits = hits.map(h => h && h.p);
     // every stretch of the stroke that runs across a body is its own cut, along that stretch's own direction
     let cuts = 0, i = 0;
     while (i < R.length) {
@@ -249,13 +250,41 @@
         const N = ra.clone().cross(rb).normalize(), swing = rb.clone().sub(ra).normalize();
         const list = []; for (let k = a0; k <= a1; k += 2) list.push(hits[k].p);
         if (list[list.length - 1] !== hits[a1].p) list.push(hits[a1].p);
-        const r = g.cut(list, N, { dir: swing, force: .6 + speed * .6 });
+        // only a part the stroke went right across is cut through; a part it only got into is gashed
+        const across = crossed(g, R, a0, a1, a, b);
+        const r = across.size ? g.cut(list, N, { dir: swing, force: .6 + speed * .6, only: across }) : null;
         if (r) { cuts++; sel = g; follow = true; shakeK = .03; }
+        else { const gl = list.filter((p, k) => k % 2 === 0 || k === list.length - 1); if (g.gash(gl, swing)) { sel = g; follow = true; shakeK = .02; } }
       }
       i = j + 1;
     }
     return cuts;
   }
+  // which body parts a stretch of the stroke went right across (on screen, edge to edge along the stroke)
+  const SC = new CANNON.Vec3(), pv2 = new THREE.Vector3(), camR = new THREE.Vector3();
+  function crossed(g, R, a0, a1, A, B) {
+    const dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy); if (L < 1) return new Set();
+    const ux = dx / L, uy = dy / L, along = p => p[0] * ux + p[1] * uy;
+    let s0 = 1e9, s1 = -1e9; for (let k = a0; k <= a1; k++) { const t = along(R[k]); s0 = Math.min(s0, t); s1 = Math.max(s1, t); }
+    // the stroke continues a little past the last point that was still on him
+    s0 -= 8; s1 += 8;
+    camR.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    const out = new Set();
+    for (const b of g.bodies()) {
+      let lo = 1e9, hi = -1e9;
+      for (let i = 0; i < b.shapes.length; i++) {
+        b.quaternion.vmult(b.shapeOffsets[i], SC); SC.vadd(b.position, SC);
+        pv2.set(SC.x, SC.y, SC.z).project(camera); const cx = (pv2.x + 1) / 2 * innerWidth, cy = (1 - pv2.y) / 2 * innerHeight;
+        pv2.set(SC.x, SC.y, SC.z).addScaledVector(camR, b.shapes[i].radius).project(camera); const rr = Math.abs((pv2.x + 1) / 2 * innerWidth - cx);
+        const t = along([cx, cy]); lo = Math.min(lo, t - rr * .55); hi = Math.max(hi, t + rr * .55);
+      }
+      // the body must lie under this stretch of the stroke, and the stroke must span it
+      let near = false; for (let k = a0; k <= a1; k++) { const nb = g.near(swipeHits[k]); if (nb && nb.body === b && nb.d < .07) { near = true; break; } }
+      if (near && s0 <= lo && s1 >= hi) out.add(b);
+    }
+    return out;
+  }
+  let swipeHits = [];
   // world-space shot (used by the VR gun)
   function shootRay(origin, dir) {
     const r = new THREE.Raycaster(origin, dir.clone().normalize(), 0, 30);

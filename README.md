@@ -47,7 +47,8 @@ torso, a hand in half, a severed leg into three.
   for a few seconds. Cuts throw meat chunks, leave bone ends, and torso cuts spill a physical rope of intestine.
 - The jaw is its own body part, hinged under the skull. A hard punch to the chin or a shot breaks it (it hangs loose and
   the mouth bleeds); grab it and wrench it and it breaks, keep pulling and it rips off. It can be cut like anything else.
-- A swipe cuts along the part of the stroke that actually crossed him, so a curved swipe gives the cut you drew.
+- A swipe follows your stroke: every turn starts a new cut, so a zig-zag cuts a zig-zag. A body part is only cut through
+  if the stroke goes right across it; a stroke that stops on him, or only gets into a part, leaves a bleeding slash.
 - Head, or severing the chest from the pelvis, kills him. Any leg cut means he can't get up.
 
 ## VR (first version)
