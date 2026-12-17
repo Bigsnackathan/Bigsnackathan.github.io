@@ -108,6 +108,7 @@
   new THREE.GLTFLoader().load('assets/guy.glb?v=0.3.1', gltf => {
     gltfScene = gltf.scene;
     spawn(CFG.count);
+    gore.warm(renderer, camera);   // also compiles the cut-face material on every body
     loaded = true;
     bar.style.width = '100%';
     $('start').textContent = matchMedia('(pointer: coarse)').matches ? 'TAP TO START' : 'CLICK TO START';
@@ -411,6 +412,6 @@
     fps = fps * .95 + (1 / Math.max(dt, 1e-3)) * .05;
     frame(dt);
     renderer.render(scene, camera);
-    drawDebug();
+    if (!vr.presenting) drawDebug();
   });
 })();

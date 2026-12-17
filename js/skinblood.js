@@ -17,13 +17,7 @@ function makeSkinBlood(mesh, blood) {
       const a = idx[i], b = idx[i + 1], c = idx[i + 2];
       tmpNb[fill[a]++] = b; tmpNb[fill[a]++] = c; tmpNb[fill[b]++] = a; tmpNb[fill[b]++] = c; tmpNb[fill[c]++] = a; tmpNb[fill[c]++] = b;
     }
-    off = new Uint32Array(N + 1); const nbl = [];
-    for (let i = 0; i < N; i++) {
-      off[i] = nbl.length;
-      const s = new Set(); for (let k = cnt[i]; k < cnt[i + 1]; k++) s.add(tmpNb[k]);
-      for (const x of s) nbl.push(x);
-    }
-    off[N] = nbl.length; nb = Int32Array.from(nbl);
+    off = cnt; nb = tmpNb;   // neighbours may repeat; the downhill walk doesn't care
     const ex = g.attributes.blood;
     amt = ex && ex.count === N ? ex.array : new Float32Array(N);
     if (!ex || ex.count !== N) { if (prev) amt.set(prev.subarray(0, Math.min(prev.length, N))); }

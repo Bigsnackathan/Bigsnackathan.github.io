@@ -63,6 +63,8 @@ The gun and knife are on the table in front of you.
 | Gun to right hand / knife to left hand | A / X |
 | Slow-mo / reset | B / Y |
 
+In VR it switches to a lighter mode for standalone headsets: 85% render resolution, a small shadow map redrawn every third frame, 60 Hz physics with fewer solver iterations, and half the blood particles.
+
 VR has been tested with simulated controllers only so far, not yet on a headset.
 
 ## Running it

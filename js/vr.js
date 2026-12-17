@@ -115,6 +115,7 @@ function makeVR(o) {
     try {
       const s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
       renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType('local-floor');
+      renderer.xr.setFramebufferScaleFactor(.85);   // standalone headsets: a little under native resolution
       await renderer.xr.setSession(s);
       start(); s.addEventListener('end', stop);
     } catch (e) { btn.textContent = 'VR FAILED: ' + e.message; }
@@ -124,21 +125,33 @@ function makeVR(o) {
     saved = { pos: camera.position.clone(), quat: camera.quaternion.clone(), shadow: o.sun.shadow.mapSize.x };
     camera.position.set(0, 0, 0); camera.quaternion.identity(); rig.add(camera);
     rig.position.set(0, 0, 2.2); rig.rotation.set(0, 0, 0);
-    // a lighter frame for standalone headsets
-    o.sun.shadow.mapSize.set(1024, 1024); if (o.sun.shadow.map) { o.sun.shadow.map.dispose(); o.sun.shadow.map = null; }
+    perf(true);
     R.presenting = true; btn.textContent = 'EXIT VR';
     for (const h of R.hands) h.g.visible = true; for (const w of WEAP) w.g.visible = true; tableG.visible = true;
     const t = document.getElementById('title'); if (t) t.remove();
   }
+  // VR performance mode: small shadow map redrawn every third frame, lighter physics, fewer blood particles
+  function perf(on) {
+    if (on) {
+      o.sun.shadow.mapSize.set(512, 512); if (o.sun.shadow.map) { o.sun.shadow.map.dispose(); o.sun.shadow.map = null; }
+      renderer.shadowMap.autoUpdate = false; R.shadowN = 0;
+      saved.cfg = { hz: CFG.hz, iterations: CFG.iterations, substeps: CFG.substeps };
+      Object.assign(CFG, { hz: 60, iterations: 10, substeps: 2 });
+      blood.lite = true;
+    }
+  }
+  R.perf = perf;
   function stop() {
     R.presenting = false; btn.textContent = 'ENTER VR';
     scene.add(camera); camera.position.copy(saved.pos); camera.quaternion.copy(saved.quat);
     o.sun.shadow.mapSize.set(saved.shadow, saved.shadow); if (o.sun.shadow.map) { o.sun.shadow.map.dispose(); o.sun.shadow.map = null; }
+    renderer.shadowMap.autoUpdate = true; blood.lite = false;
+    if (saved.cfg) Object.assign(CFG, saved.cfg);
     for (const h of R.hands) { if (h.grabbed) h.grabbed.release(); h.grabbed = null; h.g.visible = false; }
     for (const w of WEAP) { home(w); w.g.visible = false; } tableG.visible = false;
   }
   // testing without a headset: same update, input from R.sim
-  R.simulate = on => { if (on) { R.sim = [newState(), newState()]; R.sim.forEach(s => s.ok = true); saved = saved || { pos: camera.position.clone(), quat: camera.quaternion.clone(), shadow: o.sun.shadow.mapSize.x }; R.presenting = true; for (const h of R.hands) h.g.visible = true; for (const w of WEAP) w.g.visible = true; tableG.visible = true; } else { R.sim = null; stop(); } return R.sim; };
+  R.simulate = on => { if (on) { R.sim = [newState(), newState()]; R.sim.forEach(s => s.ok = true); saved = saved || { pos: camera.position.clone(), quat: camera.quaternion.clone(), shadow: o.sun.shadow.mapSize.x }; perf(true); R.presenting = true; for (const h of R.hands) h.g.visible = true; for (const w of WEAP) w.g.visible = true; tableG.visible = true; } else { R.sim = null; stop(); } return R.sim; };
 
   /* ---------- per frame ---------- */
   const tv = new V3(), tq = new Q4(), head = new V3(), fwd = new V3();
@@ -153,6 +166,7 @@ function makeVR(o) {
   function pressed(h, k) { const now = h.st[k] > .5 || h.st[k] === true, was = h.prevBtn[k]; h.prevBtn[k] = now; return now && !was; }
 
   R.update = (dt, sdt) => {
+    if (!renderer.shadowMap.autoUpdate && ++R.shadowN % 3 === 0) renderer.shadowMap.needsUpdate = true;
     readInput();
     // locomotion
     camera.getWorldPosition(head); camera.getWorldDirection(fwd); fwd.y = 0; fwd.normalize();

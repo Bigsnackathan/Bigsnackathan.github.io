@@ -1178,6 +1178,10 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       e.Bn = Bn; fresh.push(Bn);
     }
     regroup();
+    { // skin may only span bodies that are the same or directly jointed
+      const grp = new Map(), id = new Map(); OWN.bodies.forEach((b, k) => { id.set(b, k); for (const i of bodyBones(b).bones) grp.set(i, k); });
+      const adj = new Set(); for (const n of RAGN) if (C[n]) { const x = id.get(C[n].bodyA), y = id.get(C[n].bodyB); adj.add(x < y ? x * 4096 + y : y * 4096 + x); }
+      slicer.unstretch(grp, adj); }
     // nothing that was touching at the moment of the cut gets shoved apart by the solver
     for (const a of fresh) for (const b of OWN.bodies) if (a !== b && selfOverlap(a, b, .01)) SEVIGN.add(pairKey(a, b));
     for (const e of entries) for (const b of OWN.bodies) if (b !== e.b && b.sev !== e.b.sev && selfOverlap(e.b, b, .01)) SEVIGN.add(pairKey(e.b, b));

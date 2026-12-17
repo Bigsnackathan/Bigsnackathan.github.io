@@ -45,14 +45,16 @@ function makeGore(scene, PH, blood, sfx) {
   const ROPES = [];
   const gutMat = wet(0xc56b6b, .28);
   function guts(body, at, dir, owner) {
-    if (ROPES.length >= 4) killRope(ROPES.shift());
-    const N = 16, nodes = [], cons = [], seg = .034;
+    if (ROPES.length >= (blood.lite ? 2 : 3)) killRope(ROPES.shift());
+    const N = blood.lite ? 8 : 11, nodes = [], cons = [], seg = .05;
     const local = new CANNON.Vec3(); body.pointToLocalFrame(new CANNON.Vec3(at.x, at.y, at.z), local);
     let prev = null;
     for (let i = 0; i < N; i++) {
       const p = at.clone().addScaledVector(dir, i * seg * .6).add(new V3(rnd(-.01, .01), -i * .006, rnd(-.01, .01)));
       const b = new CANNON.Body({ mass: .07, material: PH.M.flesh, linearDamping: .25, angularDamping: .6 });
       b.addShape(new CANNON.Sphere(.019)); b.position.set(p.x, p.y, p.z);
+      b.collisionFilterGroup = 4; b.collisionFilterMask = 1 | 2;   // guts don't collide with each other
+      b.allowSleep = true; b.sleepSpeedLimit = .08; b.sleepTimeLimit = .6;
       b.velocity.set(dir.x * rnd(.3, 1.2), rnd(-.2, .4), dir.z * rnd(.3, 1.2));
       b.gut = true; PH.world.addBody(b); nodes.push(b);
       const c = prev ? new CANNON.DistanceConstraint(prev, b, seg, 400) : new CANNON.PointToPointConstraint(body, local, b, new CANNON.Vec3(0, 0, 0), 300);
@@ -67,11 +69,13 @@ function makeGore(scene, PH, blood, sfx) {
   function updateRopes(dt) {
     for (const r of ROPES) {
       r.t += dt;
-      const pts = r.nodes.map(b => new V3(b.position.x, b.position.y, b.position.z));
       for (const b of r.nodes) if (b.position.y < .02) b.position.y = .02;
-      const curve = new THREE.CatmullRomCurve3(pts);
-      r.mesh.geometry.dispose();
-      r.mesh.geometry = new THREE.TubeGeometry(curve, 34, .017, 7, false);
+      r.frame = (r.frame || 0) + 1;
+      if (r.frame % 2 === 0 || r.t < .1) {   // rebuilding the tube every other frame is plenty
+        const pts = r.nodes.map(b => new V3(b.position.x, b.position.y, b.position.z));
+        r.mesh.geometry.dispose();
+        r.mesh.geometry = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, .017, 6, false);
+      }
       r.drip += dt * Math.max(0, 6 - r.t * .2);
       while (r.drip > 1) { r.drip--; const b = r.nodes[(Math.random() * r.nodes.length) | 0]; blood.emit(new V3(b.position.x, b.position.y - .02, b.position.z), new V3(rnd(-.1, .1), -.2, rnd(-.1, .1)), rnd(.0025, .005)); }
     }
@@ -99,5 +103,13 @@ function makeGore(scene, PH, blood, sfx) {
     for (let i = STUBS.length - 1; i >= 0; i--) if (!owner || STUBS[i].userData.owner === owner) { STUBS[i].parent && STUBS[i].parent.remove(STUBS[i]); STUBS.splice(i, 1); }
     if (!owner) { GIBS.length = 0; gi = 0; GI.count = 0; }
   }
-  return { gibs, guts, boneStub, update, clear, GIBS, ROPES };
+  // compile every gore shader up front, so the first cut doesn't stall while they compile (worst on a headset)
+  function warm(renderer, camera) {
+    const tmp = new THREE.Group();
+    tmp.add(new THREE.Mesh(new THREE.CylinderGeometry(.01, .01, .01, 6), boneMat), new THREE.Mesh(new THREE.CircleGeometry(.01, 6), marrowMat),
+      new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new V3(), new V3(0, .1, 0), new V3(0, .2, 0)]), 4, .01, 4), gutMat));
+    tmp.traverse(m => { if (m.isMesh) m.castShadow = true; });
+    scene.add(tmp); renderer.compile(scene, camera); scene.remove(tmp);
+  }
+  return { gibs, guts, boneStub, update, clear, warm, GIBS, ROPES };
 }

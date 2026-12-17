@@ -48,11 +48,16 @@ function makeSlicer(model, skin) {
   skin.material = [skinMat, fleshMat];
 
   let skinTris, capTris;
+  // growable Uint32 list (the index buffer is ~100k entries; plain JS arrays made cuts slow)
+  function U32(cap) { return { a: new Uint32Array(cap), n: 0 }; }
+  function push3(L, x, y, z) { if (L.n + 3 > L.a.length) { const b = new Uint32Array(L.a.length * 2 + 3); b.set(L.a); L.a = b; } L.a[L.n++] = x; L.a[L.n++] = y; L.a[L.n++] = z; }
+  const view = L => L.a.subarray(0, L.n);
+  function joinIdx() { const o = new Uint32Array(skinTris.n + capTris.n); o.set(view(skinTris)); o.set(view(capTris), skinTris.n); return o; }
   function prepare(g) {
     const ix = g.index.array;
-    skinTris = Array.from(ix); capTris = [];
+    skinTris = U32(ix.length + 3000); skinTris.a.set(ix); skinTris.n = ix.length; capTris = U32(3000);
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
-    g.clearGroups(); g.addGroup(0, skinTris.length, 0);
+    g.clearGroups(); g.addGroup(0, skinTris.n, 0);
   }
   prepare(geo);
 
@@ -65,21 +70,43 @@ function makeSlicer(model, skin) {
                    spare: bone index the other half is re-skinned to }]
        sideOf: Map bone index -> +1/-1 for bones of bodies that were not cut (which side they ended up attached to) */
   let C = null;
-  const wOf = (sw, i) => [sw.getX(i), sw.getY(i), sw.getZ(i), sw.getW(i)];
-  const iOf = (si, i) => [si.getX(i), si.getY(i), si.getZ(i), si.getW(i)];
+  // fast skinned world position: per bone, worldMatrix * bindMatrixInverse * boneMatrix * bindMatrix, cached per cut
+  let BM = null;
+  function prepSkin() {
+    skin.skeleton.update();
+    const bm = skin.skeleton.boneMatrices, nb = skin.skeleton.bones.length, out = new Float32Array(nb * 16), A = new M4(), B = new M4();
+    const pre = new M4().multiplyMatrices(skin.matrixWorld, skin.bindMatrixInverse);
+    for (let b = 0; b < nb; b++) { B.fromArray(bm, b * 16); A.multiplyMatrices(pre, B).multiply(skin.bindMatrix); out.set(A.elements, b * 16); }
+    BM = out;
+  }
+  function worldPos(i, out) {
+    const P = geo.attributes.position.array, si = geo.attributes.skinIndex.array, sw = geo.attributes.skinWeight.array;
+    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2]; let ox = 0, oy = 0, oz = 0;
+    for (let k = 0; k < 4; k++) {
+      const w = sw[i * 4 + k]; if (w <= 0) continue;
+      const e = si[i * 4 + k] * 16;
+      ox += w * (BM[e] * x + BM[e + 4] * y + BM[e + 8] * z + BM[e + 12]);
+      oy += w * (BM[e + 1] * x + BM[e + 5] * y + BM[e + 9] * z + BM[e + 13]);
+      oz += w * (BM[e + 2] * x + BM[e + 6] * y + BM[e + 10] * z + BM[e + 14]);
+    }
+    return out.set(ox, oy, oz);
+  }
+  const wOf = (sw, i) => { const a = sw.array; return [a[i * 4], a[i * 4 + 1], a[i * 4 + 2], a[i * 4 + 3]]; };
+  const iOf = (si, i) => { const a = si.array; return [a[i * 4], a[i * 4 + 1], a[i * 4 + 2], a[i * 4 + 3]]; };
   function classify(P0, N, cands) {
-    model.updateMatrixWorld(true); skin.skeleton.update();
+    model.updateMatrixWorld(true); prepSkin();
     const attrs = geo.attributes, n = attrs.position.count, si = attrs.skinIndex, sw = attrs.skinWeight;
     const owner = new Map(); cands.forEach((c, k) => { for (const b of c.bones) owner.set(b, k); });
     const dist = new Float32Array(n).fill(NaN), W = new Float32Array(n * 3), home = new Int16Array(n).fill(-1);
     const st = cands.map(() => ({ pos: 0, neg: 0, cp: new V3(), cn: new V3(), ep: 0, en: 0 }));
+    const SWa = sw.array, SIa = si.array, own = new Int16Array(skin.skeleton.bones.length).fill(-1);
+    for (const [b, k] of owner) own[b] = k;
     for (let i = 0; i < n; i++) {
-      const ws = wOf(sw, i), bs = iOf(si, i);
       let best = -1, bw = 0;
-      for (let k = 0; k < 4; k++) if (ws[k] > 0 && owner.has(bs[k]) && ws[k] > bw) { bw = ws[k]; best = owner.get(bs[k]); }
+      for (let k = 0; k < 4; k++) { const w = SWa[i * 4 + k], o = own[SIa[i * 4 + k]]; if (w > bw && o >= 0) { bw = w; best = o; } }
       if (best < 0) continue;
       home[i] = best;
-      skin.boneTransform(i, t3); t3.applyMatrix4(skin.matrixWorld);
+      worldPos(i, t3);
       W[i * 3] = t3.x; W[i * 3 + 1] = t3.y; W[i * 3 + 2] = t3.z;
       const d = dist[i] = (t3.x - P0.x) * N.x + (t3.y - P0.y) * N.y + (t3.z - P0.z) * N.z;
       if (bw < .5) continue;
@@ -128,7 +155,8 @@ function makeSlicer(model, skin) {
     }
     {
       const nbs = new Map(); const link = (a, b) => { let l = nbs.get(a); if (!l) nbs.set(a, l = []); l.push(b); };
-      for (let i = 0; i < skinTris.length; i += 3) { const a = skinTris[i], b = skinTris[i + 1], c = skinTris[i + 2]; link(a, b); link(a, c); link(b, a); link(b, c); link(c, a); link(c, b); }
+      const T = skinTris.a;
+      for (let i = 0; i < skinTris.n; i += 3) { const a = T[i], b = T[i + 1], c = T[i + 2]; if (isNaN(dist[a]) && isNaN(dist[b]) && isNaN(dist[c])) continue; link(a, b); link(a, c); link(b, a); link(b, c); link(c, a); link(c, b); }
       let q = []; for (let i = 0; i < n; i++) if (regionV[i] === 1) q.push(i);
       let budget = 6000;
       for (let depth = 0; depth < 4 && q.length && budget > 0; depth++) {
@@ -136,7 +164,7 @@ function makeSlicer(model, skin) {
        for (const i of q) {
         for (const j of nbs.get(i) || []) {
           if (regionV[j]) continue;
-          if (isNaN(dist[j])) { skin.boneTransform(j, t3); t3.applyMatrix4(skin.matrixWorld); W[j * 3] = t3.x; W[j * 3 + 1] = t3.y; W[j * 3 + 2] = t3.z; dist[j] = (t3.x - P0.x) * N.x + (t3.y - P0.y) * N.y + (t3.z - P0.z) * N.z; budget--; }
+          if (isNaN(dist[j])) { worldPos(j, t3); W[j * 3] = t3.x; W[j * 3 + 1] = t3.y; W[j * 3 + 2] = t3.z; dist[j] = (t3.x - P0.x) * N.x + (t3.y - P0.y) * N.y + (t3.z - P0.z) * N.z; budget--; }
           const sb = sideOf.get(domBone(j)), side = dist[j] > 0 ? 1 : -1;
           homeE[j] = homeE[i];
           if (sb && sb !== side && depth < 3) { regionV[j] = 2; next.push(j); } else regionV[j] = 3;
@@ -154,19 +182,20 @@ function makeSlicer(model, skin) {
       e = { pos: newVert(u, w, t, 1), neg: newVert(u, w, t, -1), w: new V3(W[u * 3] + (W[w * 3] - W[u * 3]) * t, W[u * 3 + 1] + (W[w * 3 + 1] - W[u * 3 + 1]) * t, W[u * 3 + 2] + (W[w * 3 + 2] - W[u * 3 + 2]) * t) };
       edgeCache.set(key, e); return e;
     };
-    const out = [], sgn = i => dist[i] > 0 ? 1 : -1;
-    for (let i = 0; i < skinTris.length; i += 3) {
-      const tri = [skinTris[i], skinTris[i + 1], skinTris[i + 2]];
-      if (!(inRegion(tri[0]) && inRegion(tri[1]) && inRegion(tri[2]))) { out.push(...tri); continue; }
-      const m = (dist[tri[0]] > 0) + (dist[tri[1]] > 0) + (dist[tri[2]] > 0);
-      if (m === 0 || m === 3) { out.push(...tri); continue; }
+    const out = U32(skinTris.n + 6000), sgn = i => dist[i] > 0 ? 1 : -1, ST = skinTris.a, tri = [0, 0, 0];
+    for (let i = 0; i < skinTris.n; i += 3) {
+      const t0 = ST[i], t1 = ST[i + 1], t2 = ST[i + 2];
+      if (!(regionV[t0] && regionV[t1] && regionV[t2])) { push3(out, t0, t1, t2); continue; }
+      const m = (dist[t0] > 0) + (dist[t1] > 0) + (dist[t2] > 0);
+      if (m === 0 || m === 3) { push3(out, t0, t1, t2); continue; }
+      tri[0] = t0; tri[1] = t1; tri[2] = t2;
       const odd = m === 1 ? 1 : -1;
       let r = 0; while (sgn(tri[r]) !== odd) r++;
       const o = tri[r], p = tri[(r + 1) % 3], q = tri[(r + 2) % 3];
       const eop = cutEdge(o, p), eoq = cutEdge(o, q);
       const oo = odd > 0 ? 'pos' : 'neg', ot = odd > 0 ? 'neg' : 'pos';
-      out.push(o, eop[oo], eoq[oo]);
-      out.push(p, q, eoq[ot], p, eoq[ot], eop[ot]);
+      push3(out, o, eop[oo], eoq[oo]);
+      push3(out, p, q, eoq[ot]); push3(out, p, eoq[ot], eop[ot]);
       segs.push([eop, eoq]);
     }
     // re-skin: the half that doesn't keep a body's bones moves to its spare bone
@@ -229,7 +258,7 @@ function makeSlicer(model, skin) {
         for (const [a, b] of L) {
           const ia = pushV(posOf(a[key]), a.w, a[key]), ib = pushV(posOf(b[key]), b.w, b[key]);
           const f = a.w.clone().sub(center).cross(b.w.clone().sub(center)).dot(N) * sign;
-          if (f >= 0) capTris.push(c, ia, ib); else capTris.push(c, ib, ia);
+          if (f >= 0) push3(capTris, c, ia, ib); else push3(capTris, c, ib, ia);
         }
       }
     }
@@ -245,13 +274,38 @@ function makeSlicer(model, skin) {
       else if (k === 'uv') arr.set(cap.uv, total0 * 2);
       g2.setAttribute(k, new THREE.BufferAttribute(arr, sz, a.normalized));
     }
-    g2.setIndex(new THREE.BufferAttribute(new Uint32Array(out.concat(capTris)), 1));
     skinTris = out;
-    g2.addGroup(0, out.length, 0); g2.addGroup(out.length, capTris.length, 1);
+    g2.setIndex(new THREE.BufferAttribute(joinIdx(), 1));
+    g2.addGroup(0, skinTris.n, 0); g2.addGroup(skinTris.n, capTris.n, 1);
     g2.boundingSphere = new THREE.Sphere(new V3(), 1e3);
     const old = geo; geo = g2; skin.geometry = g2; if (old !== original) old.dispose();
     C = null;
-    return { loops: result, segs: segs.length, caps: capTris.length / 3 };
+    return { loops: result, segs: segs.length, caps: capTris.n / 3 };
+  }
+
+  /* No skin may bridge two pieces that are no longer connected: weights on a bone of another piece move to the vertex's
+     own piece, and any triangle whose corners belong to different pieces is removed. group: Map bone index -> piece id */
+  function unstretch(group, adj) {
+    const ok2 = (x, y) => x === y || x < 0 || y < 0 || (adj && adj.has(x < y ? x * 4096 + y : y * 4096 + x));
+    const a = geo.attributes, n = a.position.count, si = a.skinIndex.array, sw = a.skinWeight.array, g = new Int32Array(n);
+    let changed = false;
+    for (let i = 0; i < n; i++) {
+      let best = -1, bw = -1, bb = 0;
+      for (let k = 0; k < 4; k++) { const w = sw[i * 4 + k]; if (w > bw) { bw = w; bb = si[i * 4 + k]; best = group.has(bb) ? group.get(bb) : -1; } }
+      g[i] = best;
+      if (best < 0) continue;
+      for (let k = 0; k < 4; k++) { const b = si[i * 4 + k]; if (sw[i * 4 + k] > 0 && group.has(b) && !ok2(group.get(b), best)) { si[i * 4 + k] = bb; changed = true; } }
+    }
+    const keep = L => { const t = L.a, out = U32(L.n + 3); for (let i = 0; i < L.n; i += 3) { const x = g[t[i]], y = g[t[i + 1]], z = g[t[i + 2]]; if (ok2(x, y) && ok2(y, z) && ok2(x, z)) push3(out, t[i], t[i + 1], t[i + 2]); } return out; };
+    const s2 = keep(skinTris), c2 = keep(capTris);
+    if (s2.n !== skinTris.n || c2.n !== capTris.n) {
+      skinTris = s2; capTris = c2;
+      geo.setIndex(new THREE.BufferAttribute(joinIdx(), 1));
+      geo.clearGroups(); geo.addGroup(0, skinTris.n, 0); geo.addGroup(skinTris.n, capTris.n, 1);
+      changed = true;
+    }
+    if (changed) a.skinIndex.needsUpdate = true;
+    return changed;
   }
 
   function spare() { const s = SPARE.find(s => !s.used); if (s) s.used = true; return s; }
@@ -268,5 +322,5 @@ function makeSlicer(model, skin) {
     geo.boundingSphere = new THREE.Sphere(new V3(), 1e3); geo.boundingBox = null;
     for (const s of SPARE) { s.used = false; s.T0inv = null; s.bone.matrix.identity(); }
   }
-  return { classify, cut, spare, driveSpare, reset, boneIndex, SPARE, get geometry() { return geo; } };
+  return { classify, cut, unstretch, spare, driveSpare, reset, boneIndex, SPARE, get geometry() { return geo; } };
 }

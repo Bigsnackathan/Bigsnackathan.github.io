@@ -30,7 +30,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
       wetMat({ map: tex, transparent: true, depthWrite: false, roughness: .62, envMap: null, polygonOffset: true, polygonOffsetFactor: -2 }));
     mesh.position.copy(pos); mesh.rotation.set(rotX || 0, rotY || 0, 0, 'YXZ'); mesh.receiveShadow = true; mesh.renderOrder = 1;
     scene.add(mesh);
-    const s = { cv, g, tex, w, h, px, dirty: false, t: 0 };
+    const s = { cv, g, tex, w, h, px, dirty: false, t: 0, box: null };
     SURF.push(s);
     return s;
   }
@@ -47,7 +47,12 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
   const lim = ROOM - .006;
   const wallOf = p => p.z < -lim ? walls[0] : p.x < -lim ? walls[1] : p.z > lim ? walls[2] : p.x > lim ? walls[3] : null;
 
+  function mark(s, u, v, r) {   // grow the region that needs re-uploading
+    const b = s.box || (s.box = [1e9, 1e9, -1e9, -1e9]);
+    b[0] = Math.min(b[0], u - r); b[1] = Math.min(b[1], v - r); b[2] = Math.max(b[2], u + r); b[3] = Math.max(b[3], v + r);
+  }
   function blob(s, u, v, r, ang, e, alpha, dark) {
+    mark(s, u, v, r * Math.max(1, e) * 1.3 + 3);
     const g = s.g;
     g.save(); g.translate(u, v); g.rotate(ang); g.scale(e, 1);
     const c = dark ? `rgba(${70 + Math.random() * 20 | 0},2,5,${alpha})` : `rgba(${108 + Math.random() * 34 | 0},${3 + Math.random() * 7 | 0},8,${alpha})`;
@@ -74,7 +79,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
     const s = floor, [u, v] = s.uv(new V3(x, 0, z)), R = r * s.px;
     const g = s.g, gr = g.createRadialGradient(u, v, 0, u, v, R);
     gr.addColorStop(0, 'rgba(78,2,6,.55)'); gr.addColorStop(.7, 'rgba(96,3,8,.4)'); gr.addColorStop(1, 'rgba(110,4,9,0)');
-    g.fillStyle = gr; g.beginPath(); g.arc(u, v, R, 0, Math.PI * 2); g.fill(); s.dirty = true;
+    g.fillStyle = gr; g.beginPath(); g.arc(u, v, R, 0, Math.PI * 2); g.fill(); s.dirty = true; mark(s, u, v, R + 2);
   }
 
   /* ---------- drips running down the walls ---------- */
@@ -94,7 +99,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
       g.strokeStyle = 'rgba(104,4,9,.92)'; g.lineWidth = w; g.lineCap = 'round';
       g.beginPath(); g.moveTo(r.u, v0); g.lineTo(r.u, r.v); g.stroke();
       if (r.vol <= 0) { blob(r.s, r.u, r.v + w * .3, w * .85, Math.PI / 2, 1.3, .95); }   // the bead at the end of the run
-      r.s.dirty = true;
+      r.s.dirty = true; mark(r.s, r.u, (v0 + r.v) / 2, Math.abs(r.v - v0) / 2 + w + 2);
       if (r.vol <= 0 || r.v >= r.s.h * r.s.px - 1) { RUNS[i] = RUNS[RUNS.length - 1]; RUNS.pop(); }
     }
   }
@@ -110,7 +115,8 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
   const INST = new THREE.InstancedMesh(tear, wetMat({ color: 0x6a040b, emissive: 0x140000, roughness: .3, envMapIntensity: .12 }), MAXP);
   INST.frustumCulled = false; INST.count = 0; scene.add(INST);
   const PT = [];
-  function emit(p, v, r) { if (PT.length < MAXP) PT.push({ p: p.clone(), v: v.clone(), r, t: 0 }); }
+  const R = { lite: false };
+  function emit(p, v, r) { if (R.lite && Math.random() < .5) return; if (PT.length < MAXP) PT.push({ p: p.clone(), v: v.clone(), r, t: 0 }); }
 
   /* ---------- beads on the floor ---------- */
   const bg = new THREE.SphereGeometry(1, 14, 6, 0, Math.PI * 2, 0, Math.PI / 2);
@@ -126,12 +132,11 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
   const BI = new THREE.InstancedMesh(bg, new THREE.MeshStandardMaterial({ color: 0x6c0610, roughness: .3, metalness: 0 }), MAXB);
   BI.frustumCulled = false; BI.count = 0;
   scene.add(BI);
-  const BEADS = []; let bi = 0, beadT = 0, beadDirty = false;
+  const BEADS = []; let bi = 0, beadT = 0, beadDirty = false; const NEWB = [];
   const FRESH = new THREE.Color(0x960a14), DRY = new THREE.Color(0x340306), CB = new THREE.Color();
   function bead(x, z, dx, dz, rad, e) {
     const b = { x, z, a: -Math.atan2(dz, dx), rx: rad * clamp(e, 1, 2.6), rz: rad, h: rad * rnd(.16, .26), t: 0 };
-    if (BEADS.length < MAXB) BEADS.push(b); else { BEADS[bi] = b; bi = (bi + 1) % MAXB; }
-    beadDirty = true;
+    if (BEADS.length < MAXB) { NEWB.push(BEADS.length); BEADS.push(b); } else { NEWB.push(bi); BEADS[bi] = b; bi = (bi + 1) % MAXB; }
   }
 
   const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new V3(), P = new V3(), UP = new V3(0, 1, 0), D = new V3();
@@ -179,7 +184,13 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
     updateRuns(dt);
 
     beadT += dt;
-    if (beadDirty || beadT > .5) {
+    const setBead = (i, b) => { const dry = clamp(b.t / 90, 0, 1); Q.setFromAxisAngle(UP, b.a); BI.setMatrixAt(i, M.compose(P.set(b.x, .016, b.z), Q, S.set(b.rx * (1 + .25 * dry), b.h * (1 - .75 * dry), b.rz * (1 + .25 * dry)))); };
+    if (NEWB.length && !beadDirty && beadT <= 2) {   // only the beads that just landed
+      for (const i of NEWB) setBead(i, BEADS[i]);
+      NEWB.length = 0; BI.count = BEADS.length; BI.instanceMatrix.needsUpdate = true;
+    }
+    if (beadDirty || beadT > 2) {   // and every couple of seconds, all of them (they dry and flatten)
+      NEWB.length = 0;
       let m = 0;
       for (const b of BEADS) {
         b.t += beadT;
@@ -191,7 +202,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
       BI.count = m; BI.instanceMatrix.needsUpdate = true;
       beadT = 0; beadDirty = false;
     }
-    for (const s of SURF) { s.t += dt; if (s.dirty && s.t > .06) { s.tex.needsUpdate = true; s.dirty = false; s.t = 0; } }
+    for (const s of SURF) { s.t += dt; if (s.dirty && s.t > .1) { upload(s); s.dirty = false; s.t = 0; } }
   }
 
   // a spray: amount drops thrown along dir, speed scaled by power
@@ -206,5 +217,18 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
     PT.length = 0; BEADS.length = 0; bi = 0; INST.count = 0; BI.count = 0; RUNS.length = 0;
     for (const s of SURF) { s.g.clearRect(0, 0, s.cv.width, s.cv.height); s.tex.needsUpdate = true; }
   }
-  return { emit, burst, pool, update, clear, wetMat, PT, BEADS, RUNS, ENV, BI, INST };
+  // upload only the changed rectangle (a full 1440x1440 upload every few frames stalls standalone headsets)
+  function upload(s) {
+    const gl = renderer.getContext(), prop = renderer.properties.get(s.tex), b = s.box; s.box = null;
+    if (!prop.__webglTexture || !b) { s.tex.needsUpdate = true; return; }
+    const W = s.cv.width, H = s.cv.height;
+    const x0 = Math.max(0, Math.floor(b[0])), y0 = Math.max(0, Math.floor(b[1])), x1 = Math.min(W, Math.ceil(b[2])), y1 = Math.min(H, Math.ceil(b[3]));
+    if (x1 <= x0 || y1 <= y0) return;
+    const img = s.g.getImageData(x0, y0, x1 - x0, y1 - y0);
+    renderer.state.bindTexture(gl.TEXTURE_2D, prop.__webglTexture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, H - y1, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    if (s.tex.generateMipmaps) gl.generateMipmap(gl.TEXTURE_2D);
+  }
+  return Object.assign(R, { emit, burst, pool, update, clear, wetMat, PT, BEADS, RUNS, ENV, BI, INST });
 }
