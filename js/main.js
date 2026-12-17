@@ -233,12 +233,22 @@
       if (!hits[i]) { i++; continue; }
       const g = hits[i].g; let j = i;
       while (j + 1 < R.length && hits[j + 1] && hits[j + 1].g === g) j++;
-      const a = R[Math.max(0, i - 2)], b = R[Math.min(R.length - 1, j + 2)];
-      if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 4) {
+      // follow the stroke: wherever it turns (or after a long straight stretch) the blade starts a new cut,
+      // so a zig-zag across him cuts a zig-zag through him
+      const dirAt = k => { const p0 = R[Math.max(0, k - 2)], p1 = R[Math.min(R.length - 1, k + 2)]; return Math.atan2(p1[1] - p0[1], p1[0] - p0[0]); };
+      const segs = []; let s0 = i;
+      for (let k = i + 1; k <= j; k++) {
+        let da = Math.abs(dirAt(k) - dirAt(s0)); if (da > Math.PI) da = 2 * Math.PI - da;
+        if ((da > .6 && k - s0 >= 3) || k - s0 >= 22) { segs.push([s0, k]); s0 = k; }
+      }
+      if (j - s0 >= 2 || !segs.length) segs.push([s0, j]); else segs[segs.length - 1][1] = j;
+      for (const [a0, a1] of segs) {
+        const a = R[Math.max(0, a0 - 1)], b = R[Math.min(R.length - 1, a1 + 1)];
+        if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 4) continue;
         const ra = rayAt(a[0], a[1]).ray.direction, rb = rayAt(b[0], b[1]).ray.direction;
         const N = ra.clone().cross(rb).normalize(), swing = rb.clone().sub(ra).normalize();
-        const list = []; for (let k = i; k <= j; k += 2) list.push(hits[k].p);
-        if (list[list.length - 1] !== hits[j].p) list.push(hits[j].p);
+        const list = []; for (let k = a0; k <= a1; k += 2) list.push(hits[k].p);
+        if (list[list.length - 1] !== hits[a1].p) list.push(hits[a1].p);
         const r = g.cut(list, N, { dir: swing, force: .6 + speed * .6 });
         if (r) { cuts++; sel = g; follow = true; shakeK = .03; }
       }

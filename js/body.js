@@ -458,6 +458,14 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   const bodyOf = p => p.b || (P[p.par] && P[p.par].b);
   const HNG_A = new CANNON.Vec3(1, 0, 0);
   const H = {};
+  // an intact jaw is locked to the skull exactly where it belongs; breaking it removes the lock
+  let jawLock = null;
+  function lockJaw(head) {
+    if (jawLock) { world.removeConstraint(jawLock); const i = OWN.cons.indexOf(jawLock); if (i >= 0) OWN.cons.splice(i, 1); jawLock = null; }
+    if (!head || G.jawBroken || !P.jaw.b) return;
+    jawLock = new CANNON.LockConstraint(head, P.jaw.b, { maxForce: 1e6 }); jawLock.collideConnected = false;
+    world.addConstraint(jawLock); OWN.cons.push(jawLock);
+  }
   function hinge4(n, parentBody) {
     const bA = parentBody || P[RD[n].p].b, bB = P[n].b, c = new CANNON.Constraint(bA, bB);
     const r1 = new CANNON.RotationalEquation(bA, bB, { maxForce: 1e6 }), r2 = new CANNON.RotationalEquation(bA, bB, { maxForce: 1e6 }), wa = new CANNON.Vec3(), wb = new CANNON.Vec3();
@@ -499,6 +507,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       c.collideConnected = false; hingeAdd(c); C[n] = c;
     }
     for (const n of ['laL', 'laR', 'llL', 'llR']) hinge4(n);
+    lockJaw(P.head.b);
     rpo = null; spasm = 1;
   }
   // self-collision (Blacktop's SELFC): only while he's limp, and pairs already touching stay off until they part
@@ -519,7 +528,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     if (grab) release();
     for (const c of OWN.cons) world.removeConstraint(c);
     for (const b of OWN.bodies) world.removeBody(b);
-    OWN.cons.length = OWN.bodies.length = 0; kin = null; grab = null; frx = null;
+    OWN.cons.length = OWN.bodies.length = 0; kin = null; grab = null; frx = null; jawLock = null;
     for (const p of ORDER) p.b = null;
   }
 
@@ -1051,6 +1060,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     return true;
   }
   function removeJoint(k) {
+    if (k === 'jaw') lockJaw(null);
     for (const c of [C[k], H[k]]) if (c) { world.removeConstraint(c); const i = OWN.cons.indexOf(c); if (i >= 0) OWN.cons.splice(i, 1); }
     C[k] = null; H[k] = null;
   }
@@ -1061,6 +1071,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       axisA: new CANNON.Vec3(0, a * Math.cos(R.cr), a * Math.sin(R.cr)), axisB: new CANNON.Vec3(0, a, 0), angle: R.cone, twistAngle: R.tw, maxForce: 1e6 });
     c.collideConnected = false; hingeAdd(c); C[k] = c;
     if (hinge) hinge4(k, newA);
+    if (k === 'jaw' && jawLock) lockJaw(newA);
   }
   // connected groups of bodies; the one with the pelvis is him, everything else is severed
   function regroup() {
@@ -1237,7 +1248,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   const jawFront = () => { const b = P.jaw.b, w = new CANNON.Vec3(); b.pointToWorldFrame(new CANNON.Vec3(0, -.01, .06), w); return V3c(w); };
   function breakJaw() {
     if (G.jawBroken || !C.jaw) return;
-    G.jawBroken = true;
+    G.jawBroken = true; lockJaw(null);
     const c = C.jaw; c.coneEquation.angle = 1.1; c.twistEquation.maxAngle = .75;   // it hangs loose now
     sfx.punch(); sfx.thud(5, true); if (G.health > 0) sfx.grunt();
     const at = jawFront(), fwd = v(0, 0, 1).applyQuaternion(Qof(P.head.b));
