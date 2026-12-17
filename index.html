@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="data:,">
 <title>MALFORM</title>
-<link rel="stylesheet" href="css/style.css?v=0.9.0">
+<link rel="stylesheet" href="css/style.css?v=0.9.1">
 </head>
 <body>
 <div id="top">
-  <div class="brand">MALFORM <span>alpha 0.9</span></div>
+  <div class="brand">MALFORM <span>alpha 0.9.1</span></div>
   <div class="health"><div id="hp"></div></div>
   <div id="state"></div>
 </div>
@@ -40,31 +40,31 @@
 <div id="flash"></div>
 <div id="title">
   <div class="logo">MALFORM</div>
-  <div class="sub">alpha 0.9</div>
+  <div class="sub">alpha 0.9.1</div>
   <div class="load"><div id="loadbar"></div></div>
   <div id="start">LOADING</div>
   <div class="keys">drag to look &middot; 1 shoot &middot; 2 punch &middot; 3 slice (swipe) &middot; 4 drag &middot; T slow-mo &middot; X x-ray &middot; F settings &middot; G debug &middot; R reset</div>
 </div>
 <script>
 // browsers keep an old copy of this page for a while; if a newer version is live, load that instead
-(() => { const V = '0.9.0'; fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : V).then(t => {
+(() => { const V = '0.9.1'; fetch('version.txt?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : V).then(t => {
   t = t.trim(); const u = new URL(location.href);
   if (t && t !== V && u.searchParams.get('v') !== t) { u.searchParams.set('v', t); location.replace(u); }
 }).catch(() => {}); })();
 </script>
 <script src="vendor/three.min.js"></script>
-<script src="vendor/GLTFLoader.js?v=0.9.0"></script>
-<script src="vendor/SkeletonUtils.js?v=0.9.0"></script>
-<script src="vendor/cannon.js?v=0.9.0"></script>
-<script src="js/audio.js?v=0.9.0"></script>
-<script src="js/physics.js?v=0.9.0"></script>
-<script src="js/blood.js?v=0.9.0"></script>
-<script src="js/skinblood.js?v=0.9.0"></script>
-<script src="js/clothes.js?v=0.9.0"></script>
-<script src="js/slicer.js?v=0.9.0"></script>
-<script src="js/gore.js?v=0.9.0"></script>
-<script src="js/body.js?v=0.9.0"></script>
-<script src="js/vr.js?v=0.9.0"></script>
-<script src="js/main.js?v=0.9.0"></script>
+<script src="vendor/GLTFLoader.js?v=0.9.1"></script>
+<script src="vendor/SkeletonUtils.js?v=0.9.1"></script>
+<script src="vendor/cannon.js?v=0.9.1"></script>
+<script src="js/audio.js?v=0.9.1"></script>
+<script src="js/physics.js?v=0.9.1"></script>
+<script src="js/blood.js?v=0.9.1"></script>
+<script src="js/skinblood.js?v=0.9.1"></script>
+<script src="js/clothes.js?v=0.9.1"></script>
+<script src="js/slicer.js?v=0.9.1"></script>
+<script src="js/gore.js?v=0.9.1"></script>
+<script src="js/body.js?v=0.9.1"></script>
+<script src="js/vr.js?v=0.9.1"></script>
+<script src="js/main.js?v=0.9.1"></script>
 </body>
 </html>

@@ -10,33 +10,64 @@ function makeVR(o) {
   const rig = new THREE.Group(); rig.position.set(0, 0, 2.2); scene.add(rig);
   const R = { presenting: false, rig, hands: [], sim: null };
 
-  /* ---------- hands: palm, four fingers and a thumb that curl with grip and trigger ---------- */
-  const skinM = new THREE.MeshStandardMaterial({ color: 0xc8966b, roughness: .6 });   // the player's hands: tan, like him
-  function makeHand(side) {   // side 1 = left, -1 = right; built in grip space (-Z forward, +Y up)
-    const g = new THREE.Group(), fingers = [];
-    const palm = new THREE.Mesh(new THREE.BoxGeometry(.085, .026, .095), skinM); palm.position.set(0, 0, .01); g.add(palm);
+  /* ---------- hands: palm, four fingers and a thumb that curl around the controller's handle ----------
+     WebXR grip space: the controller handle runs along Z with -Z toward the thumb, X is perpendicular to the palm
+     (+X out of the back of the right hand, -X out of the back of the left), so -Y points where the fingers and a
+     held pistol point. The hand is modelled in its own frame (fingers -Z, palm facing -Y, thumb to the side) and
+     turned into grip space, palm against the handle, fingers wrapping it, thumb on top. */
+  const skinM = new THREE.MeshStandardMaterial({ color: 0xc8966b, roughness: .55 });   // the player's hands: tan, like him
+  const nailM = new THREE.MeshStandardMaterial({ color: 0xe0b8a0, roughness: .35 });
+  const segGeo = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true), knuckleGeo = new THREE.SphereGeometry(1, 12, 8);
+  function bone(parent, L, r0, r1, nail) {   // a finger segment along -Z from its joint, rounded at the joint
+    const j = new THREE.Group(); parent.add(j);
+    const c = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, L, 10, 1, true), skinM); c.rotation.x = Math.PI / 2; c.position.z = -L / 2; j.add(c);
+    const k = new THREE.Mesh(knuckleGeo, skinM); k.scale.setScalar(r0); j.add(k);
+    if (nail) {
+      const tip = new THREE.Mesh(knuckleGeo, skinM); tip.scale.setScalar(r1); tip.position.z = -L; j.add(tip);
+      const n = new THREE.Mesh(knuckleGeo, nailM); n.scale.set(r1 * .75, r1 * .3, r1 * .9); n.position.set(0, r1 * .8, -L + r1 * .2); j.add(n);
+    }
+    return j;
+  }
+  function makeHand(side) {   // side 1 = left, -1 = right
+    const g = new THREE.Group(), frame = new THREE.Group(), fingers = [];
+    // hand frame -> grip space: fingers (-Z) -> -Y, palm normal (-Y) -> -X (right) / +X (left), thumb -> -Z
+    const m = side < 0 ? new THREE.Matrix4().makeBasis(new V3(0, 0, 1), new V3(1, 0, 0), new V3(0, 1, 0))
+                       : new THREE.Matrix4().makeBasis(new V3(0, 0, -1), new V3(-1, 0, 0), new V3(0, 1, 0));
+    frame.quaternion.setFromRotationMatrix(m);
+    frame.position.set(-side * .034, 0, .012);   // the palm sits against the handle, on the hand's side of it
+    g.add(frame);
+    // palm and the back of the hand: a rounded block, wider at the knuckles
+    const palm = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 12), skinM); palm.scale.set(.043, .017, .05); palm.position.set(0, 0, .012); frame.add(palm);
+    const heel = new THREE.Mesh(knuckleGeo, skinM); heel.scale.set(.036, .019, .03); heel.position.set(side * .006, -.002, .045); frame.add(heel);
+    const wrist = new THREE.Mesh(new THREE.CylinderGeometry(.024, .022, .035, 14), skinM); wrist.rotation.x = Math.PI / 2; wrist.scale.set(1, 1, .7); wrist.position.set(0, .002, .072); frame.add(wrist);
+    const wend = new THREE.Mesh(knuckleGeo, skinM); wend.scale.set(.023, .016, .012); wend.position.set(0, .002, .089); frame.add(wend);
+    const len = [[.044, .026, .02], [.047, .029, .021], [.044, .027, .02], [.035, .021, .017]], rad = [.0098, .0102, .0096, .0084];
     for (let i = 0; i < 4; i++) {
-      const root = new THREE.Group(); root.position.set((i - 1.5) * .021, 0, -.038); g.add(root);
-      const segs = [];
-      let parent = root;
+      const root = new THREE.Group(); root.position.set(side * (i - 1.5) * -.0205, .001, -.034 + Math.abs(i - 1.3) * .004); frame.add(root);
+      let parent = root; const segs = [];
       for (let k = 0; k < 3; k++) {
-        const L = [.032, .024, .02][k] * (i === 3 ? .82 : i === 0 ? .95 : 1);
-        const j = new THREE.Group(); if (k) j.position.z = -segs[k - 1].L; parent.add(j);
-        const m = new THREE.Mesh(new THREE.BoxGeometry(.018, .018, L), skinM); m.position.z = -L / 2; j.add(m);
-        segs.push({ j, L }); parent = j;
+        const r0 = rad[i] * [1, .9, .8][k], r1 = rad[i] * [.9, .8, .72][k];
+        const j = bone(parent, len[i][k], r0, r1, k === 2);
+        if (k) j.position.z = -len[i][k - 1];
+        segs.push({ j }); parent = j;
       }
       fingers.push(segs);
     }
-    const th = new THREE.Group(); th.position.set(side * .05, -.004, .0); th.rotation.y = side * .6; g.add(th);
-    const tm = new THREE.Mesh(new THREE.BoxGeometry(.02, .02, .05), skinM); tm.position.z = -.025; th.add(tm);
-    g.traverse(m => { if (m.isMesh) m.castShadow = true; });
+    // thumb: from the heel of the hand, angled across the palm
+    const th = new THREE.Group(); th.position.set(side * .034, -.008, .028); th.rotation.set(-.35, side * .18, 0); frame.add(th);
+    const t1 = bone(th, .035, .012, .011, false), t2 = bone(t1, .028, .0105, .0095, true); t2.position.z = -.035;
+    g.traverse(o => { if (o.isMesh) o.castShadow = true; });
     g.visible = false; scene.add(g);
-    return { g, fingers, th, side, curl: 0 };
+    return { g, fingers, th, t2, side, curl: 0 };
   }
-  function pose(h, curl, point) {
+  // fingers curl around the handle; a pointing index finger rests on a trigger instead
+  function pose(h, curl, point, trig) {
     h.curl += (curl - h.curl) * .4;
-    h.fingers.forEach((f, i) => { const c = (i === 0 && point ? h.curl * .15 : h.curl); f.forEach((s, k) => s.j.rotation.x = -c * [1.1, 1.4, 1.1][k]); });
-    h.th.rotation.x = -h.curl * .7;
+    h.fingers.forEach((f, i) => {
+      const c = i === 0 && point ? .35 + .5 * (trig || 0) : h.curl;
+      f.forEach((s, k) => s.j.rotation.x = -c * [1.15, 1.3, .9][k]);   // closes round a handle ~4 cm thick
+    });
+    h.th.rotation.x = -.35 - h.curl * .45; h.t2.rotation.x = -h.curl * .45;
   }
 
   /* ---------- weapons ---------- */
@@ -157,7 +188,13 @@ function makeVR(o) {
   const tv = new V3(), tq = new Q4(), head = new V3(), fwd = new V3();
   // where a held object sits in the hand (grip space)
   // barrel and blade point along the controller's forward (-Z of the grip pose)
-  const HOLD = { gun: { p: new V3(0, -.035, .04), q: new Q4() }, knife: { p: new V3(0, -.01, .02), q: new Q4() } };
+  // pistol: handle along the controller's handle, barrel forward (-Y) and tilted ~35 degrees up towards the thumb, like a real
+  // pistol grip; knife: held in the fist, blade out of the top (thumb side), edge facing forward, a little forward of the handle
+  const HOLD = {
+    gun: { p: new V3(0, -.014, .006), q: new Q4().setFromEuler(new THREE.Euler(-Math.PI / 2 + .6, 0, 0)) },   // grip rod is raked ~40deg, so pitch the barrel up to level; handle sits in the closed fingers
+    knife: { p: new V3(0, -.004, .028), q: new Q4().setFromEuler(new THREE.Euler(-.3, 0, Math.PI / 2)) },
+  };
+  R.HOLD = HOLD;
   function nearestGuy(p, maxD) {
     let best = null;
     for (const g of o.guys()) { const n = g.near(p); if (n && n.d < maxD && (!best || n.d < best.n.d)) best = { g, n }; }
@@ -201,13 +238,13 @@ function makeVR(o) {
       }
       if (up && h.grabbed) { h.grabbed.release(); h.grabbed = null; }
       if (h.grabbed) h.grabbed.moveGrab(s.pos.clone());
-      pose(h, Math.max(s.squeeze, h.holding ? 1 : 0, s.trigger * .6), h.holding && h.holding.kind === 'gun');
+      pose(h, Math.max(s.squeeze, h.holding ? 1 : 0, s.trigger * .6), h.holding && h.holding.kind === 'gun', s.trigger);
       h.g.visible = true;
       // punch: an empty hand moving fast into him
       if (!h.holding && !h.grabbed && h.punchT <= 0) {
         const sp = h.vel.length();
         if (sp > 1.5) {
-          const knuck = tv.set(0, 0, -.06).applyQuaternion(s.quat).add(s.pos);
+          const knuck = tv.set(h.side * -.02, -.055, -.01).applyQuaternion(s.quat).add(s.pos);
           const n = nearestGuy(knuck, .03);
           if (n) {
             const dir = h.vel.clone().normalize();
