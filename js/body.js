@@ -1171,7 +1171,9 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     const res = slicer.cut(ents, sideOf);
     for (const sub of subs) {   // bone, muscle, organs, vessels: the same cut (skipped where the blade didn't reach them)
       const st = sub.classify(P0, N, ents.map(e => ({ bones: e.bones })));
-      if (st.some(x => x.pos > 0 && x.neg > 0)) sub.cut(ents, sideOf);
+      // cut (and re-attach) any layer with something in the bodies being cut, even if it lies wholly on one side,
+      // so an eyeball on the cut-off half of the head goes with that half
+      if (st.some(x => x.pos > 0 || x.neg > 0)) sub.cut(ents, sideOf);
     }
     reveal();
     G.lastCut = res; G.stumps = STUMPS;
