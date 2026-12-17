@@ -27,7 +27,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
     const g = cv.getContext('2d');
     const tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding; tex.anisotropy = 4;
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
-      wetMat({ map: tex, transparent: true, depthWrite: false, roughness: .62, envMap: null, polygonOffset: true, polygonOffsetFactor: -2 }));
+      wetMat({ map: tex, transparent: true, depthWrite: false, roughness: .42, envMap: null, polygonOffset: true, polygonOffsetFactor: -2 }));
     mesh.position.copy(pos); mesh.rotation.set(rotX || 0, rotY || 0, 0, 'YXZ'); mesh.receiveShadow = true; mesh.renderOrder = 1;
     scene.add(mesh);
     const s = { cv, g, tex, w, h, px, dirty: false, t: 0, box: null };
@@ -55,14 +55,21 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
     mark(s, u, v, r * Math.max(1, e) * 1.3 + 3);
     const g = s.g;
     g.save(); g.translate(u, v); g.rotate(ang); g.scale(e, 1);
-    const c = dark ? `rgba(${70 + Math.random() * 20 | 0},2,5,${alpha})` : `rgba(${108 + Math.random() * 34 | 0},${3 + Math.random() * 7 | 0},8,${alpha})`;
+    // dark, wet, irregular: random harmonics per splat (no two the same, no petals)
+    const c = dark ? `rgba(${48 + Math.random() * 16 | 0},1,4,${alpha})` : `rgba(${74 + Math.random() * 26 | 0},${1 + Math.random() * 4 | 0},${5 + Math.random() * 4 | 0},${alpha})`;
     g.fillStyle = c;
+    const h = [[2, rnd(0, 6.3), rnd(.04, .12)], [3, rnd(0, 6.3), rnd(.03, .1)], [5 + (Math.random() * 3 | 0), rnd(0, 6.3), rnd(0, .06)], [11 + (Math.random() * 5 | 0), rnd(0, 6.3), rnd(0, .035)]];
     g.beginPath();
-    for (let i = 0; i <= 20; i++) {
-      const a = i / 20 * Math.PI * 2, rr = r * (1 + .13 * Math.sin(a * 5 + u) + .09 * Math.sin(a * 9 + v));
+    const steps = r > 6 ? 36 : 18;
+    for (let i = 0; i <= steps; i++) {
+      const a = i / steps * Math.PI * 2; let k = 1; for (const [f, ph, amp] of h) k += amp * Math.sin(a * f + ph);
+      const rr = r * k;
       g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * rr, Math.sin(a) * rr);
     }
-    g.fill(); g.restore(); s.dirty = true;
+    g.closePath(); g.fill();
+    // thicker, darker middle where blood pools in a splat
+    if (r > 3 && alpha > .4) { g.fillStyle = `rgba(30,0,3,${alpha * .35})`; g.beginPath(); g.ellipse(rnd(-.15, .15) * r, rnd(-.15, .15) * r, r * rnd(.35, .6), r * rnd(.3, .5), rnd(0, 3), 0, 6.3); g.fill(); }
+    g.restore(); s.dirty = true;
   }
   function paint(s, p, r, dir, e, alpha) {
     const [u, v] = s.uv(p);
@@ -78,7 +85,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
   function pool(x, z, r) {
     const s = floor, [u, v] = s.uv(new V3(x, 0, z)), R = r * s.px;
     const g = s.g, gr = g.createRadialGradient(u, v, 0, u, v, R);
-    gr.addColorStop(0, 'rgba(78,2,6,.55)'); gr.addColorStop(.7, 'rgba(96,3,8,.4)'); gr.addColorStop(1, 'rgba(110,4,9,0)');
+    gr.addColorStop(0, 'rgba(40,0,3,.6)'); gr.addColorStop(.7, 'rgba(62,1,5,.45)'); gr.addColorStop(1, 'rgba(70,2,6,0)');
     g.fillStyle = gr; g.beginPath(); g.arc(u, v, R, 0, Math.PI * 2); g.fill(); s.dirty = true; mark(s, u, v, R + 2);
   }
 
@@ -96,7 +103,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
       const v0 = r.v; r.v += sp * dt * r.s.px; r.vol -= sp * dt * 1.1;
       r.u += rnd(-.15, .15);
       const w = r.w * (.55 + .45 * Math.min(1, r.vol * 3));
-      g.strokeStyle = 'rgba(104,4,9,.92)'; g.lineWidth = w; g.lineCap = 'round';
+      g.strokeStyle = 'rgba(72,2,6,.92)'; g.lineWidth = w; g.lineCap = 'round';
       g.beginPath(); g.moveTo(r.u, v0); g.lineTo(r.u, r.v); g.stroke();
       if (r.vol <= 0) { blob(r.s, r.u, r.v + w * .3, w * .85, Math.PI / 2, 1.3, .95); }   // the bead at the end of the run
       r.s.dirty = true; mark(r.s, r.u, (v0 + r.v) / 2, Math.abs(r.v - v0) / 2 + w + 2);
@@ -112,7 +119,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
   }
   const tear = new THREE.LatheGeometry(pts, 8); tear.computeVertexNormals();
   const MAXP = 1600;
-  const INST = new THREE.InstancedMesh(tear, wetMat({ color: 0x6a040b, emissive: 0x140000, roughness: .3, envMapIntensity: .12 }), MAXP);
+  const INST = new THREE.InstancedMesh(tear, wetMat({ color: 0x4a0208, emissive: 0x0a0000, roughness: .22, envMapIntensity: .1 }), MAXP);
   INST.frustumCulled = false; INST.count = 0; scene.add(INST);
   const PT = [];
   const R = { lite: false };
@@ -129,7 +136,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
     bg.computeVertexNormals();
   }
   const MAXB = 500;
-  const BI = new THREE.InstancedMesh(bg, new THREE.MeshStandardMaterial({ color: 0x6c0610, roughness: .3, metalness: 0 }), MAXB);
+  const BI = new THREE.InstancedMesh(bg, new THREE.MeshStandardMaterial({ color: 0x2c0105, roughness: .18, metalness: 0, envMap: ENV, envMapIntensity: .35 }), MAXB);
   BI.frustumCulled = false; BI.count = 0;
   scene.add(BI);
   const BEADS = []; let bi = 0, beadT = 0, beadDirty = false; const NEWB = [];
@@ -177,7 +184,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
       const sp = q.v.length();
       D.copy(q.v).multiplyScalar(1 / Math.max(sp, 1e-5));
       Q.setFromUnitVectors(UP, D);
-      S.set(q.r, q.r * (1.2 + Math.min(2.5, sp * .45)), q.r);
+      S.set(q.r * .6, q.r * .6 * (1.3 + Math.min(3, sp * .55)), q.r * .6);
       INST.setMatrixAt(n++, M.compose(q.p, Q, S));
     }
     INST.count = n; INST.instanceMatrix.needsUpdate = true;

@@ -45,6 +45,9 @@ torso, a hand in half, a severed leg into three.
 - Whatever is no longer connected to his pelvis is severed: no muscle, its own ragdoll.
 - Stumps still connected to him pump arterial blood with his heartbeat and run blood down the skin; cut-off pieces drain
   for a few seconds. Cuts throw meat chunks, leave bone ends, and torso cuts spill a physical rope of intestine.
+- The jaw is its own body part, hinged under the skull. A hard punch to the chin or a shot breaks it (it hangs loose and
+  the mouth bleeds); grab it and wrench it and it breaks, keep pulling and it rips off. It can be cut like anything else.
+- A swipe cuts along the part of the stroke that actually crossed him, so a curved swipe gives the cut you drew.
 - Head, or severing the chest from the pelvis, kills him. Any leg cut means he can't get up.
 
 ## VR (first version)

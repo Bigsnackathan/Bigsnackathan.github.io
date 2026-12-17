@@ -215,24 +215,34 @@
   function rayAt(x, y) { const r = new THREE.Raycaster(); r.setFromCamera({ x: x / innerWidth * 2 - 1, y: -y / innerHeight * 2 + 1 }, camera); return r; }
   function swipe(pts) {
     if (pts.length < 2) return 0;
-    const a = pts[0], b = pts[pts.length - 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    if (len < 30) return 0;
-    const ra = rayAt(a[0], a[1]).ray.direction, rb = rayAt(b[0], b[1]).ray.direction;
-    const N = ra.clone().cross(rb).normalize();
-    const secs = Math.max(.03, (b[2] - a[2]) / 1000), speed = Math.min(2.5, len / innerHeight / secs);
-    const swing = rb.clone().sub(ra).normalize();
-    // sample along the swipe: everywhere it crossed a body, the blade plane goes through that body
-    const touched = new Map(); let cuts = 0;
-    const skins = guys.map(g => g.skin);
-    for (let i = 0; i <= 30; i++) {
-      const k = Math.min(pts.length - 1, Math.round(i / 30 * (pts.length - 1))), p = pts[k];
-      const h = rayAt(p[0], p[1]).intersectObjects(skins, false)[0];
-      if (!h) continue;
-      const g = h.object.userData.guy; if (!touched.has(g)) touched.set(g, []); touched.get(g).push(h.point.clone());
+    // resample the stroke evenly (so a curve is followed, not straightened)
+    const R = [pts[0]];
+    for (let i = 1; i < pts.length; i++) {
+      const a = R[R.length - 1], b = pts[i], d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      for (let k = 6; k < d; k += 6) R.push([a[0] + (b[0] - a[0]) * k / d, a[1] + (b[1] - a[1]) * k / d, a[2] + (b[2] - a[2]) * k / d]);
+      R.push(b);
     }
-    for (const [g, list] of touched) {
-      const r = g.cut(list, N, { dir: swing, force: .6 + speed * .6 });
-      if (r) { cuts++; sel = g; follow = true; shakeK = .03; }
+    const total = R.reduce((s, p, i) => i ? s + Math.hypot(p[0] - R[i - 1][0], p[1] - R[i - 1][1]) : 0, 0);
+    if (total < 30) return 0;
+    const secs = Math.max(.03, (pts[pts.length - 1][2] - pts[0][2]) / 1000), speed = Math.min(2.5, total / innerHeight / secs);
+    const skins = guys.map(g => g.skin);
+    const hits = R.map(p => { const h = rayAt(p[0], p[1]).intersectObjects(skins, false)[0]; return h ? { g: h.object.userData.guy, p: h.point.clone() } : null; });
+    // every stretch of the stroke that runs across a body is its own cut, along that stretch's own direction
+    let cuts = 0, i = 0;
+    while (i < R.length) {
+      if (!hits[i]) { i++; continue; }
+      const g = hits[i].g; let j = i;
+      while (j + 1 < R.length && hits[j + 1] && hits[j + 1].g === g) j++;
+      const a = R[Math.max(0, i - 2)], b = R[Math.min(R.length - 1, j + 2)];
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 4) {
+        const ra = rayAt(a[0], a[1]).ray.direction, rb = rayAt(b[0], b[1]).ray.direction;
+        const N = ra.clone().cross(rb).normalize(), swing = rb.clone().sub(ra).normalize();
+        const list = []; for (let k = i; k <= j; k += 2) list.push(hits[k].p);
+        if (list[list.length - 1] !== hits[j].p) list.push(hits[j].p);
+        const r = g.cut(list, N, { dir: swing, force: .6 + speed * .6 });
+        if (r) { cuts++; sel = g; follow = true; shakeK = .03; }
+      }
+      i = j + 1;
     }
     return cuts;
   }

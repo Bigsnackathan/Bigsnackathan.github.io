@@ -27,23 +27,29 @@ function makeSlicer(model, skin) {
 
   // the cut face
   const fleshTex = (() => {
-    const c = document.createElement('canvas'); c.width = c.height = 256;
-    const g = c.getContext('2d'), C = 128;
-    g.fillStyle = '#5a2a28'; g.fillRect(0, 0, 256, 256);
-    const ring = (r, col) => { g.fillStyle = col; g.beginPath(); g.arc(C, C, r, 0, 7); g.fill(); };
-    ring(128, '#8f8885'); ring(121, '#e7cfa6'); ring(112, '#d9b98d');           // skin, fat
-    const m = g.createRadialGradient(C, C, 10, C, C, 112);
-    m.addColorStop(0, '#9e1a22'); m.addColorStop(.7, '#86121a'); m.addColorStop(1, '#6a0d14');
-    g.fillStyle = m; g.beginPath(); g.arc(C, C, 110, 0, 7); g.fill();          // muscle
-    g.strokeStyle = 'rgba(40,0,4,.35)'; g.lineWidth = 2;
-    for (let i = 0; i < 26; i++) { const a = Math.random() * 6.3, r0 = 30 + Math.random() * 30; g.beginPath(); g.moveTo(C + Math.cos(a) * r0, C + Math.sin(a) * r0); g.lineTo(C + Math.cos(a + .2) * 108, C + Math.sin(a + .2) * 108); g.stroke(); }
-    g.strokeStyle = 'rgba(230,200,190,.35)'; g.lineWidth = 1.5;
-    for (let i = 0; i < 7; i++) { const a = Math.random() * 6.3; g.beginPath(); g.arc(C, C, 40 + Math.random() * 60, a, a + .8); g.stroke(); }  // fascia
-    for (let i = 0; i < 40; i++) { g.fillStyle = `rgba(${40 + Math.random() * 40 | 0},0,4,${.3 + Math.random() * .4})`; g.beginPath(); g.arc(C + (Math.random() - .5) * 190, C + (Math.random() - .5) * 190, 2 + Math.random() * 6, 0, 7); g.fill(); }
-    ring(30, '#efe6d2'); ring(24, '#dccdb0'); ring(13, '#9b2a2a'); ring(8, '#6e1414');   // bone and marrow
+    const c = document.createElement('canvas'); c.width = c.height = 512;
+    const g = c.getContext('2d'), C = 256, rnd = (a, b) => a + Math.random() * (b - a);
+    g.fillStyle = '#2a0306'; g.fillRect(0, 0, 512, 512);
+    const ring = (r, col, wob) => { g.fillStyle = col; g.beginPath(); for (let i = 0; i <= 64; i++) { const a = i / 64 * 6.283, rr = r * (1 + (wob || 0) * (Math.sin(a * 7 + r) * .5 + Math.sin(a * 13) * .5)); g[i ? 'lineTo' : 'moveTo'](C + Math.cos(a) * rr, C + Math.sin(a) * rr); } g.fill(); };
+    ring(256, '#5c1418'); ring(246, '#b99a78', .02); ring(232, '#8a5a40', .03);              // torn skin edge, thin yellow fat
+    const m = g.createRadialGradient(C, C, 20, C, C, 230);
+    m.addColorStop(0, '#4a040a'); m.addColorStop(.6, '#6e0a12'); m.addColorStop(1, '#3c0307');
+    g.fillStyle = m; g.beginPath(); g.arc(C, C, 226, 0, 7); g.fill();                       // muscle
+    for (let i = 0; i < 9; i++) {                                                            // muscle bundles split by fascia
+      const a0 = rnd(0, 6.3); g.strokeStyle = `rgba(150,90,80,${rnd(.12, .25)})`; g.lineWidth = rnd(1, 2.5);
+      g.beginPath(); g.moveTo(C + Math.cos(a0) * rnd(40, 90), C + Math.sin(a0) * rnd(40, 90)); g.quadraticCurveTo(C + Math.cos(a0 + .4) * 150, C + Math.sin(a0 + .4) * 150, C + Math.cos(a0 + .2) * 224, C + Math.sin(a0 + .2) * 224); g.stroke();
+    }
+    for (let i = 0; i < 2200; i++) {                                                         // raw fibre texture
+      const a = rnd(0, 6.3), r = Math.sqrt(Math.random()) * 222; g.fillStyle = Math.random() < .5 ? `rgba(20,0,2,${rnd(.15, .4)})` : `rgba(150,25,30,${rnd(.08, .2)})`;
+      g.fillRect(C + Math.cos(a) * r, C + Math.sin(a) * r, rnd(1, 3), rnd(1, 3));
+    }
+    for (let i = 0; i < 14; i++) { const a = rnd(0, 6.3), r = rnd(50, 200), x = C + Math.cos(a) * r, y = C + Math.sin(a) * r, s = rnd(3, 7);   // vessels
+      g.fillStyle = '#16000a'; g.beginPath(); g.arc(x, y, s, 0, 7); g.fill(); g.strokeStyle = '#7a1c24'; g.lineWidth = 1.5; g.stroke(); }
+    for (let i = 0; i < 40; i++) { g.fillStyle = `rgba(10,0,1,${rnd(.4, .8)})`; g.beginPath(); g.ellipse(C + rnd(-200, 200), C + rnd(-200, 200), rnd(3, 14), rnd(2, 8), rnd(0, 3), 0, 7); g.fill(); }   // pooled blood
+    ring(50, '#d8ccb0', .05); ring(42, '#c4b392', .05); ring(30, '#5a0c10', .1); ring(20, '#3a0508', .1);   // bone, marrow
     const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; return t;
   })();
-  const fleshMat = new THREE.MeshStandardMaterial({ map: fleshTex, roughness: .32, metalness: 0, skinning: true, side: THREE.DoubleSide });
+  const fleshMat = new THREE.MeshStandardMaterial({ map: fleshTex, roughness: .2, metalness: 0, skinning: true, side: THREE.DoubleSide });
   const skinMat = Array.isArray(skin.material) ? skin.material[0] : skin.material;
   skin.material = [skinMat, fleshMat];
 
@@ -254,6 +260,7 @@ function makeSlicer(model, skin) {
           for (let k = 0; k < 4; k++) { cap.si.push(SI[src * 4 + k]); cap.sw.push(SW[src * 4 + k]); }
           return capBase++;
         };
+        const dent = radius * .14; bc[0] -= nb.x * dent; bc[1] -= nb.y * dent; bc[2] -= nb.z * dent;   // the meat sinks a little
         const c = pushV(bc, center, L[0][0][key]);
         for (const [a, b] of L) {
           const ia = pushV(posOf(a[key]), a.w, a[key]), ib = pushV(posOf(b[key]), b.w, b[key]);
@@ -280,7 +287,8 @@ function makeSlicer(model, skin) {
     g2.boundingSphere = new THREE.Sphere(new V3(), 1e3);
     const old = geo; geo = g2; skin.geometry = g2; if (old !== original) old.dispose();
     C = null;
-    return { loops: result, segs: segs.length, caps: capTris.n / 3 };
+    const edge = []; for (const e of edgeCache.values()) edge.push(e.pos, e.neg);
+    return { loops: result, segs: segs.length, caps: capTris.n / 3, edge };
   }
 
   /* No skin may bridge two pieces that are no longer connected: weights on a bone of another piece move to the vertex's
@@ -308,6 +316,12 @@ function makeSlicer(model, skin) {
     return changed;
   }
 
+  // vertices weighted both to some of these bones and to others (the seam between two parts)
+  function mixed(bones) {
+    const a = geo.attributes, si = a.skinIndex.array, sw = a.skinWeight.array, out = [];
+    for (let i = 0; i < a.position.count; i++) { let inn = false, outB = false; for (let k = 0; k < 4; k++) if (sw[i * 4 + k] > 0) { if (bones.has(si[i * 4 + k])) inn = true; else outB = true; } if (inn && outB) out.push(i); }
+    return out;
+  }
   function spare() { const s = SPARE.find(s => !s.used); if (s) s.used = true; return s; }
   // drive a spare bone so its vertices follow `now` relative to where the piece was at the cut
   function driveSpare(s) {
@@ -322,5 +336,5 @@ function makeSlicer(model, skin) {
     geo.boundingSphere = new THREE.Sphere(new V3(), 1e3); geo.boundingBox = null;
     for (const s of SPARE) { s.used = false; s.T0inv = null; s.bone.matrix.identity(); }
   }
-  return { classify, cut, unstretch, spare, driveSpare, reset, boneIndex, SPARE, get geometry() { return geo; } };
+  return { classify, cut, unstretch, mixed, spare, driveSpare, reset, boneIndex, SPARE, get geometry() { return geo; } };
 }

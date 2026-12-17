@@ -37,10 +37,12 @@ function makeSkinBlood(mesh, blood) {
       .replace('#include <common>', '#include <common>\nvarying float vBlood;')
       .replace('#include <color_fragment>', `#include <color_fragment>
         float bl = smoothstep(.16, .42, vBlood);
-        vec3 bc = mix(vec3(.36,.012,.016), vec3(.13,.0,.004), smoothstep(.6, 2.2, vBlood));
-        diffuseColor.rgb = mix(diffuseColor.rgb, bc, bl);`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, .14, bl);');
+        vec3 bc = mix(vec3(.2,.006,.01), vec3(.07,.0,.003), smoothstep(.6, 2.2, vBlood));
+        diffuseColor.rgb = mix(diffuseColor.rgb, bc, bl);
+        if (gl_FrontFacing) diffuseColor.rgb = vec3(.2, .012, .02);   // this model's outside is wound as back faces: front faces are the inside`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, .14, bl); if (gl_FrontFacing) roughnessFactor = .22;');
   };
+  m.side = THREE.DoubleSide;   // (already double-sided in the model) holes in the skin show raw flesh
   m.customProgramCacheKey = () => 'skinblood';
   m.needsUpdate = true;
 
@@ -140,6 +142,16 @@ function makeSkinBlood(mesh, blood) {
     upT += dt;
     if (dirty && upT > .05) { attr.needsUpdate = true; dirty = false; upT = 0; }
   }
+  // soak the skin around a list of vertices (the edge of a cut): full at the edge, fading over a few rings
+  function soak(list, a, rings) {
+    let front = list.filter(i => i < N), seen = new Set(front), k = a;
+    for (let r = 0; r <= rings && front.length; r++) {
+      const next = [];
+      for (const i of front) { amt[i] = Math.max(amt[i], k * rnd(.8, 1.2)); for (let q = off[i]; q < off[i + 1]; q++) { const j = nb[q]; if (!seen.has(j)) { seen.add(j); next.push(j); } } }
+      front = next; k *= .72;
+    }
+    attr.needsUpdate = true;
+  }
   function clear() { amt.fill(0); RIV.length = 0; attr.needsUpdate = true; }
-  return { feed, splash, nearest, update, clear, RIV, rebuild: () => bind(mesh.geometry) };
+  return { feed, splash, soak, nearest, update, clear, RIV, rebuild: () => bind(mesh.geometry) };
 }

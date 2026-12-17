@@ -43,7 +43,7 @@ function makeGore(scene, PH, blood, sfx) {
 
   /* ---------- intestines: a physical rope that spills out of a torso cut ---------- */
   const ROPES = [];
-  const gutMat = wet(0xc56b6b, .28);
+  const gutMat = wet(0x8c3a3c, .12);
   function guts(body, at, dir, owner) {
     if (ROPES.length >= (blood.lite ? 2 : 3)) killRope(ROPES.shift());
     const N = blood.lite ? 8 : 11, nodes = [], cons = [], seg = .05;

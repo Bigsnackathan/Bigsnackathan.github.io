@@ -20,6 +20,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     { n: 'chest', bone: 'UpperChest', par: 'belly', j: v(0, 1.23, -.005), e: v(0, 1.39, -.005), m: 14, box: [v(0, 1.30, -.005), v(.117, .098, .079)] },
     { n: 'head', bone: 'Neck', par: 'chest', j: v(0, 1.39, -.005), e: v(0, 1.78, .01), m: 5.5,
       sph: [[v(0, 1.665, .005), .104], [v(0, 1.585, .035), .07], [v(0, 1.47, -.005), .042]] },
+    // the jaw: its own part, hinged under the skull; it can be broken, cut, and ripped off
+    { n: 'jaw', bone: 'Jaw', par: 'head', j: v(0, 1.589, .02), e: v(0, 1.535, .12), m: .45, sph: [[v(0, 1.548, .085), .034], [v(0, 1.56, .04), .03]] },
   ];
   for (const [t, s] of [['L', 1], ['R', -1]]) DEF.push(
     { n: 'ua' + t, bone: 'UpperArm' + t, par: 'chest', side: s, j: v(s * .125, SH, 0), e: v(s * .327, SH - .0015, -.004), m: 2.3, cap: [.034, [.25, .55, .85]] },
@@ -116,7 +118,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     for (const w of G.wounds) w.mesh.parent && w.mesh.parent.remove(w.mesh);
     G.wounds.length = 0;
     dropRag();
-    PIECES.length = 0; STUMPS.length = 0; SEVIGN.clear(); G.noLegs = false; G.cuts = G.cuts || 0;
+    PIECES.length = 0; STUMPS.length = 0; SEVIGN.clear(); G.noLegs = false; G.jawBroken = false; G.jawGone = false; jawPull = 0; G.cuts = G.cuts || 0;
     for (const p of ORDER) p.cut = false;
     for (const n of RAGN) H[n] = null;
     if (gore) gore.clear(G);
@@ -313,15 +315,16 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
 
   // Blacktop's drive: each part is pulled towards its target orientation (ORI) and position (PIN, with gravity support),
   // scaled by muscle strength and by how hurt that part is
-  const ORI = { pelvis: 1, belly: 1, chest: 1, head: .8, uaL: .65, laL: .55, uaR: .65, laR: .55, ulL: 1, llL: .9, ulR: 1, llR: .9, handL: .4, handR: .4, footL: 1, footR: 1 };
-  const PIN = { pelvis: 1, belly: .3, chest: .5, head: .15, uaL: .08, laL: .1, uaR: .08, laR: .1, ulL: .25, llL: .4, ulR: .25, llR: .4, handL: .04, handR: .04, footL: .8, footR: .8 };
+  const ORI = { pelvis: 1, belly: 1, chest: 1, head: .8, jaw: .3, uaL: .65, laL: .55, uaR: .65, laR: .55, ulL: 1, llL: .9, ulR: 1, llR: .9, handL: .4, handR: .4, footL: 1, footR: 1 };
+  const PIN = { pelvis: 1, belly: .3, chest: .5, head: .15, jaw: 0, uaL: .08, laL: .1, uaR: .08, laR: .1, ulL: .25, llL: .4, ulR: .25, llR: .4, handL: .04, handR: .04, footL: .8, footR: .8 };
   // maximum muscle torque at each joint (N·m): what limits how fast he can correct
-  const TMAX = { pelvis: 420, belly: 320, chest: 320, head: 70, uaL: 95, uaR: 95, laL: 55, laR: 55, handL: 14, handR: 14, ulL: 330, ulR: 330, llL: 220, llR: 220, footL: 120, footR: 120 };
-  const LIMB = n => /^(ua|la|hand)/.test(n) ? 'arm' + n.slice(-1) : /^(ul|ll|foot)/.test(n) ? 'leg' + n.slice(-1) : n === 'head' ? 'head' : 'core';
+  const TMAX = { pelvis: 420, belly: 320, chest: 320, head: 70, jaw: 9, uaL: 95, uaR: 95, laL: 55, laR: 55, handL: 14, handR: 14, ulL: 330, ulR: 330, llL: 220, llR: 220, footL: 120, footR: 120 };
+  const LIMB = n => /^(ua|la|hand)/.test(n) ? 'arm' + n.slice(-1) : /^(ul|ll|foot)/.test(n) ? 'leg' + n.slice(-1) : n === 'head' || n === 'jaw' ? 'head' : 'core';
   // strength of one part right now: global strength, fatigue, injury, local hit weakness and limp limbs
   function strength(n) {
     const p = P[n];
     if (p.cut) return 0;
+    if (n === 'jaw' && G.jawBroken) return 0;
     let w = G.mu * CFG.strength * (1 - .55 * G.fat) * (1 - p.weak);
     const l = G.limp[LIMB(n)]; if (l > 0) w *= Math.max(0, 1 - l);
     if (n[1] === 'l' || n[0] === 'f') w *= 1 - .55 * legHurt(n.endsWith('L') ? 0 : 1);
@@ -361,9 +364,9 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     }
   }
   // Blacktop's hit reaction (ragdoll-overhaul react): muscles give way locally, the blow carries through the chain
-  const GROUP = { pelvis: 'core', belly: 'core', chest: 'core', head: 'head', uaL: 'armL', laL: 'armL', uaR: 'armR', laR: 'armR', ulL: 'legL', llL: 'legL', ulR: 'legR', llR: 'legR', handL: 'armL', handR: 'armR', footL: 'legL', footR: 'legR' };
+  const GROUP = { pelvis: 'core', belly: 'core', chest: 'core', head: 'head', jaw: 'head', uaL: 'armL', laL: 'armL', uaR: 'armR', laR: 'armR', ulL: 'legL', llL: 'legL', ulR: 'legR', llR: 'legR', handL: 'armL', handR: 'armR', footL: 'legL', footR: 'legR' };
   const CHAIN = {
-    head: [['head', 1.5], ['chest', .45]], chest: [['chest', .9], ['belly', .5], ['head', .45]], belly: [['belly', .9], ['chest', .5], ['pelvis', .35]], pelvis: [['pelvis', .8], ['belly', .4]],
+    head: [['head', 1.5], ['chest', .45]], jaw: [['jaw', 1.2], ['head', 1.3], ['chest', .35]], chest: [['chest', .9], ['belly', .5], ['head', .45]], belly: [['belly', .9], ['chest', .5], ['pelvis', .35]], pelvis: [['pelvis', .8], ['belly', .4]],
     uaL: [['uaL', 1.2], ['chest', .3]], laL: [['laL', 1.5], ['uaL', .5]], uaR: [['uaR', 1.2], ['chest', .3]], laR: [['laR', 1.5], ['uaR', .5]],
     ulL: [['ulL', .9], ['pelvis', .25]], llL: [['llL', 1], ['ulL', .4]], ulR: [['ulR', .9], ['pelvis', .25]], llR: [['llR', 1], ['ulR', .4]],
     handL: [['handL', 1.6], ['laL', .6]], handR: [['handR', 1.6], ['laR', .6]], footL: [['footL', 1.2], ['llL', .5]], footR: [['footR', 1.2], ['llR', .5]]
@@ -388,7 +391,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
      jointFix, postRag ground friction and speed cap, jpd/jpdP muscles with lying tone (TONE_P/S/L), fallReflex,
      writhe and flail, and the ragdoll-overhaul layer (anatomical LIMIT, joint friction, tipping over, spin cap). */
   let kin = null, ign = new Set(), rpo = null, frx = null, spasm = 1, flailT = 0;
-  const RAGN = ['pelvis', 'belly', 'chest', 'head', 'uaL', 'laL', 'uaR', 'laR', 'ulL', 'llL', 'ulR', 'llR', 'handL', 'handR', 'footL', 'footR'];
+  const RAGN = ['pelvis', 'belly', 'chest', 'head', 'uaL', 'laL', 'uaR', 'laR', 'ulL', 'llL', 'ulR', 'llR', 'handL', 'handR', 'footL', 'footR', 'jaw'];
   const RI = {}; RAGN.forEach((n, i) => RI[n] = i);
   const R0 = {}, RD = {}, C = {};
   {
@@ -415,20 +418,21 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       RD['ul' + t] = Object.assign(seg(v(s * .0714, .865, -.012), v(s * .0816, .443, -.006), .046), { m: 6, cone: 1.35, cr: -.6, tw: .45, ax: -1, side: s, p: 'pelvis' });
       RD['ll' + t] = Object.assign(seg(v(s * .0816, .443, -.006), v(s * .0903, .082, -.022), .035), { m: 3.2, cone: 1.15, cr: 1.1, tw: .3, ax: -1, side: s, p: 'ul' + t });
     }
+    RD.jaw = { j: v(0, 1.589, .02), c: v(0, 1.552, .06), sh: [[0, -.004, .025, .032], [0, .006, -.02, .03]], m: .35, cone: .32, cr: 0, tw: .15, ax: -1, p: 'head' };
     RD.belly.p = 'pelvis'; RD.chest.p = 'belly'; RD.head.p = 'chest';
     for (const n of RAGN) RD[n].m *= 1.25;
   }
   // which parts of one body collide with each other (Blacktop's SELFC)
-  const SELFC = new Uint8Array(256);
+  const SELFC = new Uint8Array(32 * 32);
   {
-    const al = (x, y) => { const i = RI[x], j = RI[y]; SELFC[i * 16 + j] = SELFC[j * 16 + i] = 1; }, o = x => x === 'L' ? 'R' : 'L';
+    const al = (x, y) => { const i = RI[x], j = RI[y]; SELFC[i * 32 + j] = SELFC[j * 32 + i] = 1; }, o = x => x === 'L' ? 'R' : 'L';
     for (const sd of 'LR') {
       const q = o(sd);
       for (const t of ['chest', 'belly', 'pelvis', 'head']) al('la' + sd, t); al('la' + sd, 'la' + q); al('la' + sd, 'ua' + q); for (const z of 'LR') { al('la' + sd, 'ul' + z); al('la' + sd, 'll' + z); }
       for (const t of ['belly', 'pelvis', 'head']) al('ua' + sd, t); al('ua' + sd, 'ua' + q); for (const z of 'LR') { al('ua' + sd, 'ul' + z); al('ua' + sd, 'll' + z); }
       for (const t of ['chest', 'belly', 'head']) al('ul' + sd, t); al('ul' + sd, 'ul' + q); al('ul' + sd, 'll' + q);
       for (const t of ['pelvis', 'belly', 'chest', 'head']) al('ll' + sd, t); al('ll' + sd, 'll' + q);
-      for (const t of ['pelvis', 'belly', 'chest', 'head', 'ua' + q, 'la' + q, 'hand' + q, 'ulL', 'ulR', 'llL', 'llR', 'footL', 'footR']) al('hand' + sd, t);
+      for (const t of ['pelvis', 'belly', 'chest', 'head', 'jaw', 'ua' + q, 'la' + q, 'hand' + q, 'ulL', 'ulR', 'llL', 'llR', 'footL', 'footR']) al('hand' + sd, t);
       for (const t of ['pelvis', 'belly', 'chest', 'head', 'ul' + q, 'll' + q, 'foot' + q, 'uaL', 'uaR', 'laL', 'laR']) al('foot' + sd, t);
     }
   }
@@ -501,15 +505,15 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   G.selfPair = (a, b) => {
     if (SEVIGN.size && SEVIGN.has(pairKey(a, b)) && !sevPair(a, b)) return false;
     if ((a.sev || 0) !== (b.sev || 0) || a.piece || b.piece) return true;
-    if (G.mode !== 'rag' || !SELFC[a.pi * 16 + b.pi]) return false;
-    const key = a.pi < b.pi ? a.pi * 16 + b.pi : b.pi * 16 + a.pi;
+    if (G.mode !== 'rag' || !SELFC[a.pi * 32 + b.pi]) return false;
+    const key = a.pi < b.pi ? a.pi * 32 + b.pi : b.pi * 32 + a.pi;
     if (ign.has(key)) { if (selfOverlap(a, b, .012)) return false; ign.delete(key); }
     return true;
   };
   function selfIgnInit() {
     ign.clear();
     for (let i = 0; i < RAGN.length; i++) for (let j = i + 1; j < RAGN.length; j++)
-      if (SELFC[i * 16 + j] && selfOverlap(P[RAGN[i]].b, P[RAGN[j]].b, .004)) ign.add(i * 16 + j);
+      if (SELFC[i * 32 + j] && selfOverlap(P[RAGN[i]].b, P[RAGN[j]].b, .004)) ign.add(i * 32 + j);
   }
   function dropRag() {
     if (grab) release();
@@ -592,7 +596,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   // a pose in plain terms (Blacktop's RP): lean, head nod/turn, shoulders, elbows, hips, knees; L is his left (+x)
   function RP(o) {
     const g = (k, d) => o[k] === undefined ? d : o[k], r = {
-      belly: [g('lean', .08) * .5, g('tw', 0) * .4, 0], chest: [g('lean', .08) * .5, g('tw', 0) * .6, 0], head: [g('head', .1), g('hy', 0), 0]
+      belly: [g('lean', .08) * .5, g('tw', 0) * .4, 0], chest: [g('lean', .08) * .5, g('tw', 0) * .6, 0], head: [g('head', .1), g('hy', 0), 0], jaw: [g('jaw', 0), 0, 0]
     };
     for (const [t, s] of [['L', 1], ['R', -1]]) {
       r['ua' + t] = [-g('sh' + t, .2), 0, s * g('ab' + t, .12)]; r['la' + t] = [-g('el' + t, .5), 0, 0];
@@ -656,7 +660,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   }
   // the ragdoll-overhaul layer: anatomical limits, soft-tissue friction, dead weight, tipping over
   const LIMIT = {
-    belly: [-.22, .45, -.3, .3, -.22, .22], chest: [-.22, .42, -.32, .32, -.24, .24], head: [-.65, .7, -.95, .95, -.42, .42],
+    jaw: [-.05, .5, -.12, .12, -.1, .1], belly: [-.22, .45, -.3, .3, -.22, .22], chest: [-.22, .42, -.32, .32, -.24, .24], head: [-.65, .7, -.95, .95, -.42, .42],
     laL: [-2.45, .03, -.55, .55, -.12, .12], laR: [-2.45, .03, -.55, .55, -.12, .12],
     llL: [-.03, 2.4, -.1, .1, -.08, .08], llR: [-.03, 2.4, -.1, .1, -.08, .08],
     handL: [-.9, .9, -.4, .4, -.35, .35], handR: [-.9, .9, -.4, .4, -.35, .35], footL: [-.55, .65, -.25, .25, -.25, .25], footR: [-.55, .65, -.25, .25, -.25, .25],
@@ -795,6 +799,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       if (G.mode === 'getup') rise.t += dt * CFG.recovery;
       measure(dt);
       if (plan(dt)) {
+        P.jaw.D.copy(P.head.D); P.jaw.jw.copy(P.jaw.j).sub(P.head.j).applyQuaternion(P.head.D).add(P.head.jw);
         for (const n of RAGN) { const r = ragPose(n), T = TG[n]; T.v.copy(r.c).sub(T.c).divideScalar(dt); if (!T.ok || T.v.length() > 8) T.v.set(0, 0, 0); T.ok = true; T.q.copy(r.q); T.c.copy(r.c); }
         const want = G.mode === 'getup' ? Math.min(1, .3 + rise.t * .55) : clamp(G.health / 70, .45, 1) * clamp(G.cons * 1.4, .3, 1);
         G.mu += (want - G.mu) * Math.min(1, dt * 3);
@@ -964,7 +969,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     if (G.wounds.length > 40) { const o = G.wounds.shift(); o.mesh.parent && o.mesh.parent.remove(o.mesh); }
     return w;
   }
-  const DMG = { head: 60, chest: 26, belly: 22, pelvis: 18 };
+  const DMG = { jaw: 16, head: 60, chest: 26, belly: 22, pelvis: 18 };
   // kind: 'shot' (entry + exit wound) or 'punch' (no wound)
   function hit(point, normal, dir, o = {}) {
     const kind = o.kind || 'shot';
@@ -988,6 +993,10 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
         if (Math.random() < .5) { const w = addWound(point, normal, p, o.vert, false); w.nose = true; w.mesh.visible = false; blood.burst(point, normal, 10, .4); }
       }
       sfx.punch();
+    }
+    if (p.n === 'jaw' && !p.cut) {
+      if (kind === 'shot' || (o.power || 1) * rnd(.6, 1.4) > 1.25) breakJaw();
+      else if (kind === 'punch') G.cons -= .25;   // a clean shot to the chin
     }
     wake();
     // partial ragdoll: a shot limb goes limp for a while, a punched head lolls
@@ -1065,7 +1074,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       while (q.length) { const b = q.pop(); b.sev = id; for (const c of adj.get(b) || []) if (!seen.has(c)) { seen.add(c); q.push(c); } }
       id++;
     }
-    for (const n of RAGN) { const was = P[n].cut; P[n].cut = P[n].b.sev !== 0; if (P[n].cut && !was) G.limp[LIMB(n)] = 99; }
+    for (const n of RAGN) { const was = P[n].cut; P[n].cut = P[n].b.sev !== 0; if (P[n].cut && !was && n !== 'jaw') G.limp[LIMB(n)] = 99; }
   }
   const bodyT = b => new THREE.Matrix4().compose(V3c(b.position), Q4c(b.quaternion), ONE);
   function stump(body, atW, nW, r, part) {
@@ -1074,7 +1083,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     const s = { body, lp, ln, r, t: 0, drip: 0, riv: 0, vert: skinBlood.nearest(atW), part };
     STUMPS.push(s); if (STUMPS.length > 40) STUMPS.shift(); return s;
   }
-  const RAD = { pelvis: .09, belly: .08, chest: .085, head: .045, uaL: .036, uaR: .036, laL: .028, laR: .028, handL: .024, handR: .024, ulL: .055, ulR: .055, llL: .04, llR: .04, footL: .03, footR: .03 };
+  const RAD = { jaw: .03, pelvis: .09, belly: .08, chest: .085, head: .045, uaL: .036, uaR: .036, laL: .028, laR: .028, handL: .024, handR: .024, ulL: .055, ulR: .055, llL: .04, llR: .04, footL: .03, footR: .03 };
   const SW = new CANNON.Vec3();
   // points: where the blade met him (one or more); normal: the blade plane; o.dir: which way the blade was moving
   function cut(points, normal, o = {}) {
@@ -1178,10 +1187,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       e.Bn = Bn; fresh.push(Bn);
     }
     regroup();
-    { // skin may only span bodies that are the same or directly jointed
-      const grp = new Map(), id = new Map(); OWN.bodies.forEach((b, k) => { id.set(b, k); for (const i of bodyBones(b).bones) grp.set(i, k); });
-      const adj = new Set(); for (const n of RAGN) if (C[n]) { const x = id.get(C[n].bodyA), y = id.get(C[n].bodyB); adj.add(x < y ? x * 4096 + y : y * 4096 + x); }
-      slicer.unstretch(grp, adj); }
+    cleanSkin();
     // nothing that was touching at the moment of the cut gets shoved apart by the solver
     for (const a of fresh) for (const b of OWN.bodies) if (a !== b && selfOverlap(a, b, .01)) SEVIGN.add(pairKey(a, b));
     for (const e of entries) for (const b of OWN.bodies) if (b !== e.b && b.sev !== e.b.sev && selfOverlap(e.b, b, .01)) SEVIGN.add(pairKey(e.b, b));
@@ -1209,6 +1215,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       if (torsoN(n)) torso = true; if (n === 'head') head = true;
     }
     skinBlood.rebuild();
+    if (res.edge) skinBlood.soak(res.edge, 1.9, 5);   // the skin around a cut is soaked
     sfx.flesh(); sfx.flesh();
     // what it does to him
     if (head || P.head.cut || P.chest.cut) { hurt(1e3); G.cons = 0; }
@@ -1218,6 +1225,42 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     G.cuts = (G.cuts || 0) + entries.length;
     return entries.map(e => e.b.part.n).join(',');
   }
+  // skin may only span bodies that are the same or directly jointed
+  function cleanSkin() {
+    const grp = new Map(), id = new Map(); OWN.bodies.forEach((b, k) => { id.set(b, k); for (const i of bodyBones(b).bones) grp.set(i, k); });
+    const adj = new Set(); for (const n of RAGN) if (C[n]) { const x = id.get(C[n].bodyA), y = id.get(C[n].bodyB); adj.add(x < y ? x * 4096 + y : y * 4096 + x); }
+    slicer.unstretch(grp, adj);
+  }
+
+  /* ---------- the jaw: broken by a hard punch, a shot, or wrenching it; then it can be ripped off ---------- */
+  let jawPull = 0;
+  const jawFront = () => { const b = P.jaw.b, w = new CANNON.Vec3(); b.pointToWorldFrame(new CANNON.Vec3(0, -.01, .06), w); return V3c(w); };
+  function breakJaw() {
+    if (G.jawBroken || !C.jaw) return;
+    G.jawBroken = true;
+    const c = C.jaw; c.coneEquation.angle = 1.1; c.twistEquation.maxAngle = .75;   // it hangs loose now
+    sfx.punch(); sfx.thud(5, true); if (G.health > 0) sfx.grunt();
+    const at = jawFront(), fwd = v(0, 0, 1).applyQuaternion(Qof(P.head.b));
+    stump(P.jaw.b, at, fwd.clone().add(v(0, -.6, 0)).normalize(), .012, 'jaw');   // the mouth bleeds
+    blood.burst(at, fwd, 30, .7);
+    skinBlood.splash(skinBlood.nearest(at), .05, 1.6);
+    hurt(10); G.cons -= .3;
+    wake();
+  }
+  function ripJaw() {
+    if (!C.jaw) return;
+    const pv = new CANNON.Vec3(); P.head.b.pointToWorldFrame(C.jaw.pivotA, pv);
+    const at = V3c(pv), down = v(0, -1, .5).applyQuaternion(Qof(P.head.b)).normalize();
+    const edge = slicer.mixed(bodyBones(P.jaw.b).bones);   // skin that was joined to the rest of the face
+    removeJoint('jaw'); regroup(); cleanSkin();
+    skinBlood.rebuild(); skinBlood.soak(edge, 2, 4);
+    stump(P.head.b, at, down, .03, 'head'); stump(P.jaw.b, at, down.clone().negate(), .025, 'jaw');
+    blood.burst(at, down, 120, 1.4); if (gore) gore.gibs(at, down, 8, 1);
+    sfx.flesh(); sfx.flesh(); if (G.health > 0) sfx.grunt();
+    G.jawGone = true; hurt(30); G.cons -= .5;
+  }
+  G.breakJaw = breakJaw; G.ripJaw = ripJaw;
+
   function bodyDist(b, p) {   // distance from a point to one body's surface
     let best = 1e9;
     for (let i = 0; i < b.shapes.length; i++) { b.quaternion.vmult(b.shapeOffsets[i], SW); SW.vadd(b.position, SW); best = Math.min(best, Math.hypot(p.x - SW.x, p.y - SW.y, p.z - SW.z) - b.shapes[i].radius); }
@@ -1280,6 +1323,13 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   }
   function steerGrab(dt) {
     if (!grab || dt <= 0) return;
+    if (grab.p.n === 'jaw' && C.jaw && grab.con.bodyA === P.jaw.b) {
+      const w = new CANNON.Vec3(); grab.con.bodyA.pointToWorldFrame(grab.con.pivotA, w);
+      const err = Math.hypot(grab.target.x - w.x, grab.target.y - w.y, grab.target.z - w.z);
+      jawPull = err > .09 ? jawPull + dt * Math.min(3, err / .09) : Math.max(0, jawPull - dt);
+      if (!G.jawBroken && jawPull > .3) { breakJaw(); jawPull = 0; }
+      else if (G.jawBroken && jawPull > .45) { ripJaw(); jawPull = 0; }
+    }
     const d = grab.target.clone().sub(Vof(kin));
     const vv = d.multiplyScalar(Math.min(1, dt * 25) / dt).clampLength(0, 8);
     kin.velocity.set(vv.x, vv.y, vv.z);
