@@ -53,6 +53,13 @@ torso, a hand in half, a severed leg into three.
   marrow), muscle, vessels and organs inside it; a hole shows the ribs, muscle and organs it went through. The anatomy is
   only drawn where his outer skin isn't covering it (a stencil pass), so nothing shows through the skin, and only once
   he's been cut, so uncut bodies cost nothing extra.
+- Blood is restrained and physical: a small spatter at an entry wound, a fine mist out of an exit wound, wounds that
+  seep and pulse and run down the skin, pools that grow from where he bleeds onto the floor, dark irregular splats.
+- Bruises: punches and hard knocks bruise the skin where they landed; a bruise comes up over seconds, red then
+  blue-purple, bigger and darker for harder hits.
+- Gashes are real: a blade that doesn't go through opens a slit in the skin along its path (the skin is refined there so
+  it opens cleanly), lined with flesh, with the muscle showing underneath. In VR a light knife stroke gashes; a hard
+  swing cuts through.
 - The jaw is its own body part, hinged under the skull. A hard punch to the chin or a shot breaks it (it hangs loose and
   the mouth bleeds); grab it and wrench it and it breaks, keep pulling and it rips off. It can be cut like anything else.
 - A swipe follows your stroke: every turn starts a new cut, so a zig-zag cuts a zig-zag. A body part is only cut through

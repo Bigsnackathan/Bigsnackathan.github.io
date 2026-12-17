@@ -323,6 +323,27 @@
     area = Math.abs(area) / 2;
     return area > 250 && area > size * size * .12 ? poly : null;
   }
+  // a thin closed outline around a stroke (screen pixels): the shape of a gash
+  function slitPoly(line, half) {
+    const L = [], Rr = [], n = line.length;
+    for (let i = 0; i < n; i++) {
+      const a = line[Math.max(0, i - 1)], b = line[Math.min(n - 1, i + 1)], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1;
+      const taper = Math.sin(Math.PI * (i + .5) / n) * .75 + .25, h = half * taper;   // pointed at both ends, widest in the middle
+      L.push([line[i][0] - dy / l * h, line[i][1] + dx / l * h]); Rr.push([line[i][0] + dy / l * h, line[i][1] - dx / l * h]);
+    }
+    return L.concat(Rr.reverse());
+  }
+  const pxPerM = (cam, d, H) => H / (2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2) * d);
+  // a gash between two world points, seen from a virtual camera square-on to the skin (the VR knife)
+  const gashCam = new THREE.PerspectiveCamera(30, 1, .01, 5);
+  function gashWorld(g, A, B, dir) {
+    const mid = A.clone().lerp(B, .5), nb = g.near(mid); if (!nb) return null;
+    gashCam.position.copy(nb.point).addScaledVector(nb.n, .35); gashCam.lookAt(nb.point); gashCam.updateMatrixWorld(); gashCam.updateProjectionMatrix();
+    const W = 600, scr = p => { const q = p.clone().project(gashCam); return [(q.x + 1) / 2 * W, (1 - q.y) / 2 * W]; };
+    const line = []; for (let k = 0; k <= 10; k++) line.push(scr(A.clone().lerp(B, k / 10)));
+    const half = Math.max(1.5, .0035 * pxPerM(gashCam, .35, W));
+    return g.gash([A, mid, B], dir, { poly: slitPoly(line, half), cam: gashCam, W, H: W, center: scr(mid), mid: line });
+  }
   function swipe(pts) {
     if (pts.length < 2) return 0;
     { // a closed loop on a body: a hole through him
@@ -373,7 +394,13 @@
         const across = crossed(g, R, a0, a1, a, b);
         const r = across.size ? g.cut(list, N, { dir: swing, force: .6 + speed * .6, only: across }) : null;
         if (r) { cuts++; sel = g; follow = true; shakeK = .03; }
-        else { const gl = list.filter((p, k) => k % 2 === 0 || k === list.length - 1); if (g.gash(gl, swing)) { sel = g; follow = true; shakeK = .02; } }
+        else {
+          const gl = list.filter((p, k) => k % 2 === 0 || k === list.length - 1);
+          const line = R.slice(a0, a1 + 1).map(p => [p[0], p[1]]), mp = hits[(a0 + a1) >> 1].p;
+          const half = Math.max(1.5, .0035 * pxPerM(camera, camera.position.distanceTo(mp), innerHeight));
+          camera.updateMatrixWorld();
+          if (g.gash(gl, swing, line.length > 2 ? { poly: slitPoly(line, half), cam: camera, W: innerWidth, H: innerHeight, center: line[line.length >> 1], mid: line } : {})) { sel = g; follow = true; shakeK = .02; }
+        }
       }
       i = j + 1;
     }
@@ -442,7 +469,7 @@
   setTool('shoot');
 
   /* ---------- VR ---------- */
-  const vr = makeVR({ renderer, scene, camera, ROOM, PH, sfx, blood, gore, guys: () => guys, shootRay, reset: () => reset(), slow: () => toggleSlow(), sun });
+  const vr = makeVR({ renderer, scene, camera, ROOM, PH, sfx, blood, gore, guys: () => guys, shootRay, gashWorld, reset: () => reset(), slow: () => toggleSlow(), sun });
 
   /* ---------- settings panel ---------- */
   const SL = [
@@ -566,7 +593,7 @@
     frameMs = frameMs * .9 + (performance.now() - t0) * .1;
   }
   window.__malform = {
-    ready: false, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, shootRay, gore, scene,
+    ready: false, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, gashWorld, shootRay, gore, scene,
     get vr() { return vr; },
     get sel() { return sel; }, set sel(g) { sel = g; },
     advance(seconds) { for (let t = 0; t < seconds - 1e-9; t += 1 / 60) frame(1 / 60); },

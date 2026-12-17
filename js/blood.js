@@ -89,6 +89,23 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
     g.fillStyle = gr; g.beginPath(); g.arc(u, v, R, 0, Math.PI * 2); g.fill(); s.dirty = true; mark(s, u, v, R + 2);
   }
 
+  // a pool fed from one place (a wound lying on the floor): it spreads as volume is added, darker and wetter at the middle
+  const POOLS = new Map();
+  function poolGrow(key, x, z, vol) {
+    let p = POOLS.get(key);
+    if (!p || Math.hypot(p.x - x, p.z - z) > p.r + .06) { p = { x, z, v: 0, r: 0, painted: 0, ph: Math.random() * 6 }; POOLS.set(key, p); }
+    p.x += (x - p.x) * .05; p.z += (z - p.z) * .05;
+    p.v += vol; p.r = Math.min(.42, Math.sqrt(p.v) * .9);
+    const s = floor, R = p.r * s.px;
+    if (R - p.painted < 1.2) return;
+    p.painted = R;
+    const [u, v] = s.uv(new V3(p.x, 0, p.z)), g = s.g;
+    blob(s, u, v, R, p.ph, 1.15, .32, true);                 // irregular edge, built up in thin layers
+    const gr = g.createRadialGradient(u, v, 0, u, v, R * .8);
+    gr.addColorStop(0, 'rgba(26,0,2,.22)'); gr.addColorStop(1, 'rgba(40,0,3,0)');
+    g.fillStyle = gr; g.beginPath(); g.arc(u, v, R * .8, 0, 7); g.fill(); s.dirty = true; mark(s, u, v, R * 1.3 + 2);
+  }
+
   /* ---------- drips running down the walls ---------- */
   const RUNS = [];
   function run(s, p, vol) {
@@ -123,7 +140,15 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
   INST.frustumCulled = false; INST.count = 0; scene.add(INST);
   const PT = [];
   const R = { lite: false };
-  function emit(p, v, r) { if (R.lite && Math.random() < .5) return; if (PT.length < MAXP) PT.push({ p: p.clone(), v: v.clone(), r, t: 0 }); }
+  function emit(p, v, r, mist) { if (R.lite && Math.random() < .5) return; if (PT.length < MAXP) PT.push({ p: p.clone(), v: v.clone(), r, t: 0, m: !!mist }); }
+  // the fine spray out of an exit wound: a cloud of tiny droplets that hangs for a moment and settles as faint speckle
+  function mist(p, dir, n, power) {
+    const v = new V3();
+    for (let i = 0; i < n; i++) {
+      v.set(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).multiplyScalar(rnd(.2, .9)).addScaledVector(dir, rnd(1.5, 4.5) * (power || 1));
+      emit(p.clone().add(new V3(rnd(-.01, .01), rnd(-.01, .01), rnd(-.01, .01))), v, rnd(.0008, .0016), true);
+    }
+  }
 
   /* ---------- beads on the floor ---------- */
   const bg = new THREE.SphereGeometry(1, 14, 6, 0, Math.PI * 2, 0, Math.PI / 2);
@@ -153,25 +178,26 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
     tick = Math.max(0, tick - dt);
     for (let i = PT.length - 1; i >= 0; i--) {
       const q = PT[i];
-      q.v.y -= 9.82 * dt; q.v.multiplyScalar(1 - .3 * dt); q.p.addScaledVector(q.v, dt); q.t += dt;
-      let dead = q.t > 6;
+      q.v.y -= 9.82 * dt; q.v.multiplyScalar(1 - (q.m ? 4.5 : .3) * dt); q.p.addScaledVector(q.v, dt); q.t += dt;
+      let dead = q.t > (q.m ? 1.4 : 6);
       const w = wallOf(q.p);
       if (w && q.p.y > 0) {
         dead = true;
         const vn = Math.max(.05, -q.v.dot(w.n)), sp = q.v.length(), e = clamp(sp / vn, 1, 4);
         q.p.clampScalar(-lim, lim);
-        paint(w, q.p, q.r * rnd(3, 5), q.v.clone().addScaledVector(w.n, vn), e, rnd(.75, .95));
-        if (q.r > .004 && Math.random() < .35) run(w, q.p, q.r * rnd(30, 70));
+        if (q.m) { if (Math.random() < .5) paint(w, q.p, q.r * rnd(2, 3), null, 1, rnd(.25, .5)); }
+        else { paint(w, q.p, q.r * rnd(2.2, 3.6), q.v.clone().addScaledVector(w.n, vn), e, rnd(.75, .95)); if (q.r > .0045 && Math.random() < .3) run(w, q.p, q.r * rnd(25, 55)); }
       } else if (q.p.y <= groundY(q.p.x, q.p.z) + .003) {
         dead = true;
         if (groundY(q.p.x, q.p.z) > .02) { PT[i] = PT[PT.length - 1]; PT.pop(); continue; }
         const sp = q.v.length(), vn = Math.max(.04, -q.v.y), e = clamp(sp / vn, 1, 4);
         const hl = Math.hypot(q.v.x, q.v.z), dx = hl > 1e-4 ? q.v.x / hl : 1, dz = hl > 1e-4 ? q.v.z / hl : 0;
-        paint(floor, q.p, q.r * rnd(3.2, 5.5), new V3(dx, 0, dz), e, rnd(.7, .95));
-        if (q.r > .0042 && Math.random() < .6) bead(q.p.x, q.p.z, dx, dz, q.r * rnd(1.2, 2), e);
+        if (q.m) { if (Math.random() < .5) paint(floor, q.p, q.r * rnd(2, 3), null, 1, rnd(.3, .55)); PT[i] = PT[PT.length - 1]; PT.pop(); continue; }
+        paint(floor, q.p, q.r * rnd(2.4, 3.8), new V3(dx, 0, dz), e, rnd(.75, .95));
+        if (q.r > .0055 && Math.random() < .25) bead(q.p.x, q.p.z, dx, dz, q.r * rnd(1, 1.6), e);
         if (q.r > .0045 && tick <= 0) { sfx.drip(vn); tick = .07; }
-        if (q.r > .006 && vn > 2.6 && PT.length < MAXP - 40) {   // splash crown
-          const k = Math.min(6, 2 + Math.round((vn - 2.6) * 1.2));
+        if (q.r > .0065 && vn > 3.4 && PT.length < MAXP - 40) {   // splash crown (only a heavy, fast drop)
+          const k = Math.min(4, 1 + Math.round((vn - 3.4)));
           for (let j = 0; j < k; j++) {
             const a = Math.random() * Math.PI * 2, s = vn * rnd(.14, .32);
             PT.push({ p: new V3(q.p.x, .006, q.p.z), v: new V3(Math.cos(a) * s + q.v.x * .25, vn * rnd(.1, .28), Math.sin(a) * s + q.v.z * .25), r: q.r * rnd(.25, .45), t: 0 });
@@ -184,7 +210,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
       const sp = q.v.length();
       D.copy(q.v).multiplyScalar(1 / Math.max(sp, 1e-5));
       Q.setFromUnitVectors(UP, D);
-      S.set(q.r * .6, q.r * .6 * (1.3 + Math.min(3, sp * .55)), q.r * .6);
+      S.set(q.r * .6, q.r * .6 * (1.3 + Math.min(q.m ? 1.5 : 3, sp * .55)), q.r * .6);
       INST.setMatrixAt(n++, M.compose(q.p, Q, S));
     }
     INST.count = n; INST.instanceMatrix.needsUpdate = true;
@@ -215,13 +241,14 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
   // a spray: amount drops thrown along dir, speed scaled by power
   function burst(p, dir, amount, power = 1) {
     const v = new V3();
+    amount = Math.round(amount * .32);   // real wounds throw far less than a film does
     for (let i = 0; i < amount; i++) {
-      v.set(rnd(-1, 1), rnd(-.6, 1.1), rnd(-1, 1)).multiplyScalar(rnd(.3, 1.2)).addScaledVector(dir, rnd(.8, 4.4) * power);
-      emit(p, v, rnd(.0026, .0092) * (power > 1.2 ? 1.1 : 1));
+      v.set(rnd(-1, 1), rnd(-.6, 1.1), rnd(-1, 1)).multiplyScalar(rnd(.3, 1.1)).addScaledVector(dir, rnd(.8, 4) * power);
+      emit(p, v, rnd(.0018, .0062) * (power > 1.2 ? 1.1 : 1));
     }
   }
   function clear() {
-    PT.length = 0; BEADS.length = 0; bi = 0; INST.count = 0; BI.count = 0; RUNS.length = 0;
+    PT.length = 0; BEADS.length = 0; bi = 0; INST.count = 0; BI.count = 0; RUNS.length = 0; POOLS.clear();
     for (const s of SURF) { s.g.clearRect(0, 0, s.cv.width, s.cv.height); s.tex.needsUpdate = true; }
   }
   // upload only the changed rectangle (a full 1440x1440 upload every few frames stalls standalone headsets)
@@ -237,5 +264,5 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, H - y1, gl.RGBA, gl.UNSIGNED_BYTE, img);
     if (s.tex.generateMipmaps) gl.generateMipmap(gl.TEXTURE_2D);
   }
-  return Object.assign(R, { emit, burst, pool, update, clear, wetMat, PT, BEADS, RUNS, ENV, BI, INST });
+  return Object.assign(R, { emit, mist, poolGrow, burst, pool, update, clear, wetMat, PT, BEADS, RUNS, ENV, BI, INST });
 }

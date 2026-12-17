@@ -4,7 +4,7 @@
    lower (the bottom of an arm, the chin, a fingertip) it gathers and drips off onto the floor. */
 function makeSkinBlood(mesh, blood) {
   const V3 = THREE.Vector3, rnd = (a, b) => a + Math.random() * (b - a);
-  let g, N, off, nb, amt, attr, nAttr, si, sw;
+  let g, N, off, nb, amt, attr, nAttr, si, sw, bru, bAttr, bruT = new Float32Array(0), bruising = false;
   // (re)build vertex adjacency and the blood attribute for the current geometry (the slicer replaces it)
   function bind(geo) {
     const prev = amt;
@@ -23,6 +23,12 @@ function makeSkinBlood(mesh, blood) {
     if (!ex || ex.count !== N) { if (prev) amt.set(prev.subarray(0, Math.min(prev.length, N))); }
     attr = new THREE.BufferAttribute(amt, 1); attr.setUsage(THREE.DynamicDrawUsage);
     g.setAttribute('blood', attr);
+    // bruises: the shown amount (attribute) creeps toward a target as the bruise comes up
+    const eb = g.attributes.bruise, pb = bru;
+    bru = eb && eb.count === N ? eb.array : new Float32Array(N);
+    if ((!eb || eb.count !== N) && pb) bru.set(pb.subarray(0, Math.min(pb.length, N)));
+    bAttr = new THREE.BufferAttribute(bru, 1); bAttr.setUsage(THREE.DynamicDrawUsage); g.setAttribute('bruise', bAttr);
+    const t2 = new Float32Array(N); t2.set(bruT.subarray(0, Math.min(bruT.length, N))); bruT = t2;
     nAttr = g.attributes.normal; si = g.attributes.skinIndex; sw = g.attributes.skinWeight;
   }
   bind(mesh.geometry);
@@ -31,11 +37,15 @@ function makeSkinBlood(mesh, blood) {
   const m = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
   m.onBeforeCompile = sh => {
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float blood;\nvarying float vBlood;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlood = blood;');
+      .replace('#include <common>', '#include <common>\nattribute float blood;\nattribute float bruise;\nvarying float vBlood;\nvarying float vBruise;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlood = blood; vBruise = bruise;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vBlood;')
+      .replace('#include <common>', '#include <common>\nvarying float vBlood;\nvarying float vBruise;')
       .replace('#include <color_fragment>', `#include <color_fragment>
+        // a bruise: red and faint as it comes up, then deep blue-purple; mottled, darkest in the middle
+        float br = clamp(vBruise, 0., 1.3);
+        vec3 bruiseC = mix(vec3(.5, .2, .22), vec3(.2, .1, .24), smoothstep(.2, .8, br));
+        diffuseColor.rgb = mix(diffuseColor.rgb, bruiseC * (1. - .3 * smoothstep(.6, 1.2, br)), smoothstep(.03, .45, br) * .9);
         float bl = smoothstep(.16, .42, vBlood);
         vec3 bc = mix(vec3(.2,.006,.01), vec3(.07,.0,.003), smoothstep(.6, 2.2, vBlood));
         diffuseColor.rgb = mix(diffuseColor.rgb, bc, bl);
@@ -99,9 +109,15 @@ function makeSkinBlood(mesh, blood) {
     RIV.push({ v: v0, vol, dir: new V3(0, -1, 0), budget: 0, stuck: 0, age: 0 });
   }
   const D = new V3();
+  let bruT0 = 0;
   function update(dt) {
     if (dt <= 0) return;
     cache.clear();
+    if (bruising && (bruT0 += dt) > .1) {   // bruises come up over a few seconds
+      let any = false;
+      for (let i = 0; i < N; i++) { const t = bruT[i], c = bru[i]; if (t > c + .002) { bru[i] = Math.min(t, c + bruT0 * .4); any = true; } }
+      bAttr.needsUpdate = true; bruT0 = 0; if (!any) bruising = false;
+    }
     mesh.skeleton.update();
     for (let r = RIV.length - 1; r >= 0; r--) {
       const R = RIV[r];
@@ -142,6 +158,23 @@ function makeSkinBlood(mesh, blood) {
     upT += dt;
     if (dirty && upT > .05) { attr.needsUpdate = true; dirty = false; upT = 0; }
   }
+  // a bruise around a vertex: strongest at the centre, fading out over the radius (world metres); it comes up over seconds
+  const D2 = new V3();
+  function bruise(v0, radius, a) {
+    if (v0 == null || v0 >= N) return;
+    const c = wp(v0).clone(), seen = new Set([v0]); let front = [v0];
+    while (front.length) {
+      const next = [];
+      for (const i of front) {
+        const d = wp(i).distanceTo(c); if (d > radius) continue;
+        const k = a * Math.pow(1 - d / radius, 1.4) * rnd(.75, 1.15);   // mottled
+        bruT[i] = Math.min(1.3, bruT[i] + k);
+        for (let q = off[i]; q < off[i + 1]; q++) { const j = nb[q]; if (!seen.has(j)) { seen.add(j); next.push(j); } }
+      }
+      front = next;
+    }
+    bruising = true;
+  }
   // soak the skin around a list of vertices (the edge of a cut): full at the edge, fading over a few rings
   function soak(list, a, rings) {
     let front = list.filter(i => i < N), seen = new Set(front), k = a;
@@ -152,6 +185,6 @@ function makeSkinBlood(mesh, blood) {
     }
     attr.needsUpdate = true;
   }
-  function clear() { amt.fill(0); RIV.length = 0; attr.needsUpdate = true; }
-  return { feed, splash, soak, nearest, update, clear, RIV, rebuild: () => bind(mesh.geometry) };
+  function clear() { amt.fill(0); bru.fill(0); bruT.fill(0); bAttr.needsUpdate = true; RIV.length = 0; attr.needsUpdate = true; }
+  return { feed, splash, soak, bruise, nearest, update, clear, RIV, rebuild: () => bind(mesh.geometry) };
 }

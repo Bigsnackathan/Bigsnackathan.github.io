@@ -177,7 +177,7 @@ function makeVR(o) {
       rig.position.addScaledVector(fwd, -mz * 1.8 * dt).addScaledVector(right, mx * 1.8 * dt);
       rig.position.x = THREE.MathUtils.clamp(rig.position.x, -ROOM + .3, ROOM - .3); rig.position.z = THREE.MathUtils.clamp(rig.position.z, -ROOM + .3, ROOM - .3);
     }
-    if (Math.abs(Rh.stick[0]) > .7) { if (!R.turned) { R.turned = true; const a = -Math.sign(Rh.stick[0]) * Math.PI / 6; rig.position.sub(head).applyAxisAngle(new V3(0, 1, 0), a).add(head); rig.rotation.y += a; } }
+    if (Math.abs(Rh.stick[0]) > .7) { if (!R.turned) { R.turned = true; const a = -Math.sign(Rh.stick[0]) * Math.PI / 6; rig.position.sub(head).applyAxisAngle(new V3(0, 1, 0), a).add(head); rig.rotation.y += a; R.turnedNow = true; } }
     else R.turned = false;
     rig.updateMatrixWorld(true);
     if (!R.sim) readInput();   // hands again, now that the rig has moved
@@ -252,10 +252,11 @@ function makeVR(o) {
     // knife: the blade slices when swung, stabs when thrust point first
     if (knife.held || knife.free) {
       const b0 = knife.base.getWorldPosition(new V3()), t1 = knife.tip.getWorldPosition(new V3());
+      if (R.turnedNow) { knife.lastTip.copy(t1); R.turnedNow = false; }
       const tipV = t1.clone().sub(knife.lastTip).divideScalar(Math.max(dt, 1e-3)); knife.lastTip.copy(t1);
       const bladeDir = t1.clone().sub(b0), bl = bladeDir.length(); bladeDir.normalize();
       const sp = tipV.length();
-      if (knife.cool <= 0 && sp > 1.1 && sp < 40) {
+      if (knife.cool <= 0 && sp > 1.1 && sp < 14) {   // faster than any real swing = a teleport or a snap turn, not a stroke
         const skins = o.guys().map(g => g.skin);
         const ray = new THREE.Raycaster(b0, bladeDir, 0, bl);
         let h = ray.intersectObjects(skins, false)[0];
@@ -266,10 +267,17 @@ function makeVR(o) {
             g.hit(h.point, bladeDir.clone().negate(), bladeDir.clone(), { kind: 'shot', vert: h.face.a, power: .6 });
             knife.cool = .35;
           } else {
-            const N = bladeDir.clone().cross(tipV).normalize();
-            const r = g.cut(h.point, N, { dir: tipV.clone().normalize(), force: Math.min(2.5, sp * .35) });
-            knife.cool = r ? .3 : .12;
-            if (r) knife.bloody = 1;
+            // a fast, committed swing goes through; a lighter one opens a gash along the blade's path
+            R.lastSp = +sp.toFixed(2);
+            if (sp >= 2.2) {
+              const N = bladeDir.clone().cross(tipV).normalize();
+              const r = g.cut(h.point, N, { dir: tipV.clone().normalize(), force: Math.min(2.5, sp * .35) });
+              knife.cool = r ? .3 : .12;
+              if (r) knife.bloody = 1;
+            } else {
+              const along = tipV.clone().normalize(), A = h.point.clone().addScaledVector(along, -.035), B = h.point.clone().addScaledVector(along, .035);
+              o.gashWorld(g, A, B, along); knife.cool = .25; knife.bloody = Math.max(knife.bloody, .6);
+            }
           }
           if (knife.held) haptic(knife.held, 1, 90);
         }

@@ -547,6 +547,12 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     const vi = Math.abs(e.contact.getImpactVelocityAlongNormal());
     if (vi < 1.6) return;
     const p = e.target.part;
+    // a hard knock against the floor or a wall bruises where it landed
+    if (vi > 2.4 && G.t - (p.bruiseT || -9) > .4 && G.health > 0) {
+      p.bruiseT = G.t;
+      const c = e.contact, r = c.bi === e.target ? c.ri : c.rj, at = v(e.target.position.x + r.x, e.target.position.y + r.y, e.target.position.z + r.z);
+      skinBlood.bruise(skinBlood.nearest(at), clamp(.02 + vi * .006, .02, .05), clamp((vi - 2.2) * .22, .1, .7));
+    }
     sfx.thud(vi, p.n === 'head');
     if (p.n === 'head' && vi > 3) {
       G.cons -= (vi - 3) * .25;
@@ -998,11 +1004,15 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       blood.burst(point, normal, p.n === 'head' ? 45 : 26, .55);
       if (o.exit) {   // the exit wound throws the most blood, out of the back
         addWound(o.exit, dir.clone(), partAt(o.exit), o.exitVert, true);
-        blood.burst(o.exit, dir, p.n === 'head' ? 140 : 75, 1.6);
+        blood.burst(o.exit, dir, p.n === 'head' ? 90 : 50, 1.5);
+        blood.mist(o.exit, dir, p.n === 'head' ? 70 : 40, 1);   // the fine red mist out of the back
       } else blood.burst(point, dir, 40, 1);
       if (p.n === 'head') G.cons -= .7;
       sfx.flesh();
     } else {
+      // a punch bruises: harder hits, bigger and darker bruises
+      const pw = o.power || 1;
+      skinBlood.bruise(o.vert != null ? o.vert : skinBlood.nearest(point), clamp(.032 + .016 * pw, .032, .07), clamp(.85 * pw, .55, 1.25));
       hurt(p.n === 'head' ? 9 : 4);
       if (p.n === 'head') {
         G.cons -= .32;
@@ -1291,18 +1301,25 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   G.breakJaw = breakJaw; G.ripJaw = ripJaw;
 
   // a blade that didn't go all the way through: a bleeding slash in the skin, no severing
-  function gash(points, dir) {
+  function gash(points, dir, o) {
     if (!points.length) return null;
-    wake();
+    wake(); o = o || {};
     const d = dir.clone().normalize(); let made = 0, last = null;
+    // the slit itself: the skin really opens along the blade's path, lined with flesh; the muscle shows underneath
+    let slit = null;
+    if (o.poly && slicer) {
+      slit = slicer.hole(o.poly, o.cam, o.W, o.H, { shallow: true, center: o.center, mid: o.mid }); slicerFrame.n++;
+      if (slit && slit.removed) { skinBlood.rebuild(); skinBlood.soak(slit.edge, 1, 2); reveal(); } else slit = null;
+    }
     for (let i = 0; i < points.length; i++) {
       const p = points[i];
       if (last && p.distanceTo(last) < .03) continue;
       const nx = points[Math.min(points.length - 1, i + 1)], len = clamp(nx && nx !== p ? nx.distanceTo(p) * 1.3 : .035, .025, .06);
       const nb = G.near(p), part = nb && nb.d < .08 ? nb.body.part : partAt(p), n = nb ? nb.n.clone() : d.clone().negate();
       const w = addWound(p, n, P[part.n] || part, null, false, { dir: d, len });
-      w.gash = true; skinBlood.splash(w.vert, .05, 2);
-      blood.burst(p, n.clone().add(d.clone().multiplyScalar(.6)).normalize(), 10, .7);
+      w.gash = true; if (slit) w.mesh.visible = false;   // the open slit is the wound; the mark is only for painted-on fallbacks
+      skinBlood.splash(w.vert, .03, 1.2); skinBlood.bruise(w.vert, .02, .15);
+      blood.burst(p, n.clone().add(d.clone().multiplyScalar(.6)).normalize(), 8, .6);
       last = p; made++;
     }
     const mid = points[points.length >> 1], nb = G.near(mid);
@@ -1370,7 +1387,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       const at = V3c(W), nn = V3c(NW).normalize();
       const rate = G.health > 0 ? 1.3 + (100 - G.health) * .015 : 1;
       const beat = attached ? Math.pow(Math.max(0, Math.sin(s.t * Math.PI * rate)), 6) * pump : .3 * pump;
-      s.drip += dt * (8 + 260 * beat) * flow * Math.min(1.6, s.r / .035);
+      s.drip += dt * (3 + 85 * beat) * flow * Math.min(1.6, s.r / .035);
       while (s.drip >= 1) {
         s.drip--;
         const off = v(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).multiplyScalar(s.r * .4);
@@ -1378,7 +1395,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
         blood.emit(at.clone().add(off), nn.clone().multiplyScalar(sp).add(v(rnd(-.25, .25), rnd(-.15, .25), rnd(-.25, .25))), rnd(.003, .0075));
       }
       s.riv += dt * flow * 3 * (.3 + pump); while (s.riv >= 1) { s.riv--; skinBlood.feed(s.vert, rnd(.4, .8)); }
-      if (at.y < .35 && Math.random() < dt * 8 * flow) blood.pool(at.x + rnd(-.1, .1), at.z + rnd(-.1, .1), rnd(.08, .2) * (.5 + flow));
+      if (at.y < .35) blood.poolGrow(s, at.x, at.z, dt * .009 * flow * (.3 + pump) * Math.min(2, s.r / .03));
       if (attached) loss += 3.2 * flow * pump * Math.min(2, s.r / .035);
     }
     if (G.health > 0 && loss > 0) hurt(loss * dt);
@@ -1460,15 +1477,12 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       const wp = woundWorld(w), n = v(0, 0, 1).applyQuaternion(w.mesh.getWorldQuaternion(qa));
       const rate = G.health > 0 ? 1.2 + (100 - G.health) * .012 : 1;
       const beat = Math.pow(Math.max(0, Math.sin(w.t * Math.PI * rate)), 8) * pump;
-      w.drip += dt * (3 + 150 * beat) * flow;
+      w.drip += dt * (1.2 + 38 * beat) * flow;
       while (w.drip >= 1) {
         w.drip--;
         blood.emit(wp, n.clone().multiplyScalar(rnd(.1, .35) + beat * rnd(.8, 2.2) * flow).add(v(rnd(-.12, .12), rnd(-.2, .12), rnd(-.12, .12))), rnd(.0025, .0062));
       }
-      if (wp.y < .3 && G.mode === 'rag') {   // pooling under him
-        w.pool = Math.min(.45, (w.pool || .03) + dt * .03 * flow);
-        if (Math.random() < dt * 10) { const a = Math.random() * 6.28, r = Math.random() * w.pool * .6; blood.pool(wp.x + Math.cos(a) * r, wp.z + Math.sin(a) * r, w.pool * rnd(.35, .6)); }
-      }
+      if (wp.y < .3 && G.mode === 'rag') blood.poolGrow(w, wp.x, wp.z, dt * .0035 * flow * (big ? 1.6 : 1) * (.4 + .6 * pump));   // pooling under him
     }
     if (G.health > 0 && loss > 0) hurt(Math.min(loss, 2.2) * dt);
   }
