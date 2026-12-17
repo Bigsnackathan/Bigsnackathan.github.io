@@ -15,59 +15,156 @@ function makeVR(o) {
      (+X out of the back of the right hand, -X out of the back of the left), so -Y points where the fingers and a
      held pistol point. The hand is modelled in its own frame (fingers -Z, palm facing -Y, thumb to the side) and
      turned into grip space, palm against the handle, fingers wrapping it, thumb on top. */
-  const skinM = new THREE.MeshStandardMaterial({ color: 0xc8966b, roughness: .55 });   // the player's hands: tan, like him
-  const nailM = new THREE.MeshStandardMaterial({ color: 0xe0b8a0, roughness: .35 });
-  const segGeo = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true), knuckleGeo = new THREE.SphereGeometry(1, 12, 8);
-  function bone(parent, L, r0, r1, nail) {   // a finger segment along -Z from its joint, rounded at the joint
-    const j = new THREE.Group(); parent.add(j);
-    const c = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, L, 10, 1, true), skinM); c.rotation.x = Math.PI / 2; c.position.z = -L / 2; j.add(c);
-    const k = new THREE.Mesh(knuckleGeo, skinM); k.scale.setScalar(r0); j.add(k);
-    if (nail) {
-      const tip = new THREE.Mesh(knuckleGeo, skinM); tip.scale.setScalar(r1); tip.position.z = -L; j.add(tip);
-      const n = new THREE.Mesh(knuckleGeo, nailM); n.scale.set(r1 * .75, r1 * .3, r1 * .9); n.position.set(0, r1 * .8, -L + r1 * .2); j.add(n);
+  const skinM = new THREE.MeshStandardMaterial({ color: 0xd9a58a, roughness: .52, skinning: true });   // natural skin, a little pink
+  const nailM = new THREE.MeshStandardMaterial({ color: 0xefc9bb, roughness: .25 });
+  const nailGeo = new THREE.SphereGeometry(1, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2);   // a shallow dome
+  const ss = (a, b, x) => { const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  // a superellipse cross-section: e=2 is an ellipse, higher is boxier
+  const sup = (t, e) => Math.sign(t) * Math.pow(Math.abs(t), 2 / e);
+
+  /* One skinned mesh per hand, lofted from cross-sections like a hand-modelled low-poly mesh: a palm that is
+     boxy-round and thicker at the heel, four tapered fingers with three phalanges each (knuckle bumps on the back,
+     pads underneath, a round tip and a nail), and a thumb whose thick metacarpal is the ball of the thumb.
+     Built straight (open hand) and posed with bones. Frame: fingers -Z, palm faces -Y, back of the hand +Y. */
+  const FING = [   // [proximal, middle, distal] lengths, half-width at the knuckle, MCP x (thumb side +), z, rest spread
+    { L: [.041, .025, .021], r: .0094, x: .0305, z: -.037, spread: .07 },
+    { L: [.045, .028, .022], r: .0098, x: .0102, z: -.040, spread: .015 },
+    { L: [.042, .027, .021], r: .0092, x: -.0102, z: -.038, spread: -.05 },
+    { L: [.033, .02, .018], r: .0081, x: -.0295, z: -.032, spread: -.13 },
+  ];
+  function makeHandMesh(side) {
+    const mesh = new THREE.SkinnedMesh(new THREE.BufferGeometry(), skinM);
+    const bones = [], B = (parent, x, y, z) => { const b = new THREE.Bone(); b.position.set(x, y, z); (parent || mesh).add(b); bones.push(b); return b; };
+    const root = B(null, 0, 0, 0);
+    const fingers = FING.map(f => {
+      const b0 = B(root, side * f.x, .003, f.z); b0.rotation.y = side * f.spread;
+      const b1 = B(b0, 0, 0, -f.L[0]), b2 = B(b1, 0, 0, -f.L[1]);
+      return [b0, b1, b2];
+    });
+    const thBase = B(root, side * .024, -.006, .026); thBase.rotation.set(-.38, -side * .6, -side * .9, 'YXZ');   // out to the side and a little in front of the palm, nail turned outwards
+    const c0 = B(thBase, 0, 0, 0), c1 = B(c0, 0, 0, -.044), c2 = B(c1, 0, 0, -.031);
+    mesh.updateMatrixWorld(true);
+    const bi = b => bones.indexOf(b);
+
+    const P = [], N = [], SI = [], SW = [], IDX = [];
+    const tv = new V3();
+    // rings: [{ m: Matrix4 (ring frame, ring lies in its XY plane), w, h, e, bulge(theta)->scale, wt: [[bone, weight], [bone, weight]] }]
+    function loft(rings, M, closeEnd, closeStart) {
+      const base = P.length / 3;
+      for (const r of rings) for (let k = 0; k < M; k++) {
+        const th = k / M * Math.PI * 2, cx = Math.cos(th), cy = Math.sin(th), bz = r.bulge ? r.bulge(th) : 1;
+        tv.set(sup(cx, r.e) * r.w * bz, sup(cy, r.e) * r.h * bz + (r.dy || 0), 0).applyMatrix4(r.m);
+        P.push(tv.x, tv.y, tv.z);
+        SI.push(bi(r.wt[0][0]), r.wt[1] ? bi(r.wt[1][0]) : 0, 0, 0); SW.push(r.wt[0][1], r.wt[1] ? r.wt[1][1] : 0, 0, 0);
+      }
+      for (let i = 0; i < rings.length - 1; i++) for (let k = 0; k < M; k++) {
+        const a = base + i * M + k, b = base + i * M + (k + 1) % M, c = a + M, d = b + M;
+        IDX.push(a, c, b, b, c, d);
+      }
+      if (closeEnd) {   // a fan to the last ring's centre
+        const last = rings[rings.length - 1]; tv.set(0, last.dy || 0, 0).applyMatrix4(last.m);
+        const ci = P.length / 3; P.push(tv.x, tv.y, tv.z); SI.push(bi(last.wt[0][0]), 0, 0, 0); SW.push(1, 0, 0, 0);
+        const s0 = base + (rings.length - 1) * M;
+        for (let k = 0; k < M; k++) IDX.push(s0 + k, ci, s0 + (k + 1) % M);
+      }
+      if (closeStart) {
+        const r0 = rings[0]; tv.set(0, r0.dy || 0, 0).applyMatrix4(r0.m);
+        const ci = P.length / 3; P.push(tv.x, tv.y, tv.z); SI.push(bi(r0.wt[0][0]), 0, 0, 0); SW.push(1, 0, 0, 0);
+        for (let k = 0; k < M; k++) IDX.push(base + k, base + (k + 1) % M, ci);
+      }
     }
-    return j;
+    const blendW = (s, joints, bs, bw) => {   // two-bone weights along a chain
+      for (let j = 0; j < joints.length; j++) if (s < joints[j] + bw) {
+        const t = ss(joints[j] - bw, joints[j] + bw, s);
+        return [[bs[j], 1 - t], [bs[j + 1], t]];
+      }
+      return [[bs[bs.length - 1], 1]];
+    };
+
+    // palm, from the forearm stub to the knuckles. [z, width, thickness, centre x (towards the thumb), centre y]
+    const PALM = [[.1, .025, .021, 0, .001], [.08, .026, .021, 0, .001], [.06, .029, .018, .001, .001], [.042, .035, .019, .004, -.001],
+      [.022, .04, .018, .004, -.001], [0, .042, .0155, .002, 0], [-.022, .043, .0135, .001, .001], [-.036, .042, .0115, 0, .002], [-.043, .037, .0065, 0, .002]];
+    loft(PALM.map(([z, w, h, cx, cy]) => ({
+      m: new THREE.Matrix4().makeTranslation(side * cx, cy, z), w, h, e: 2.7,
+      // the back of the hand is flatter than the palm; the heel bulges on both sides
+      bulge: th => 1 + (Math.sin(th) < 0 ? .08 * -Math.sin(th) : -.06 * Math.sin(th)),
+      wt: [[root, 1]] })), 24, true, true);
+
+    // fingers
+    const tipRings = 5;
+    fingers.forEach((bs, i) => {
+      const f = FING[i], L = f.L[0] + f.L[1] + f.L[2], j1 = f.L[0], j2 = f.L[0] + f.L[1];
+      const S = [-.014, -.007, 0, .007, .016, .026, j1 - .006, j1, j1 + .006, j1 + .014, j2 - .005, j2, j2 + .005, j2 + .011, L - .009];
+      const mw = bs[0].matrixWorld, rings = [];
+      const mk = (s, w, h, wt, bulge) => rings.push({ m: mw.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, -s)), w, h, e: 2.15, wt, bulge });
+      for (const s of S) {
+        const u = THREE.MathUtils.clamp(s / L, 0, 1), w = f.r * (1.04 - .28 * u);
+        const nearJ = Math.max(1 - Math.abs(s - j1) / .008, 1 - Math.abs(s - j2) / .007, s < .006 ? 1 - Math.abs(s) / .01 : 0, 0);
+        // knuckles stand out on the back at each joint, pads swell underneath between them
+        const bulge = th => { const sy = Math.sin(th); return 1 + (sy > 0 ? .1 * nearJ * sy : .07 * (1 - nearJ) * -sy); };
+        const wt = s < .004 ? [[root, ss(.006, -.008, s)], [bs[0], 1 - ss(.006, -.008, s)]] : blendW(s, [j1, j2], bs, .0045);
+        mk(s, w * (s < 0 ? 1.1 : 1), w * .9, wt, bulge);
+      }
+      // the round fingertip
+      for (let k = 1; k <= tipRings; k++) { const a = k / tipRings * Math.PI / 2, w = f.r * .76 * Math.cos(a) + 1e-4;
+        mk(L - .009 + .009 * Math.sin(a), w, w * .82, [[bs[2], 1]]); }
+      loft(rings, 12, true);
+      const nail = new THREE.Mesh(nailGeo, nailM); nail.scale.set(f.r * .6, f.r * .16, f.r * .95);
+      nail.position.set(0, f.r * .55, -(f.L[2] - f.r * 1.55)); nail.rotation.x = .08; bs[2].add(nail);
+    });
+
+    // thumb: metacarpal (the ball of the thumb), proximal and distal phalanges
+    {
+      const bs = [c0, c1, c2], L = [.044, .031, .026], j1 = L[0], j2 = L[0] + L[1], T = j2 + L[2];
+      const mw = c0.matrixWorld, rings = [];
+      const mk = (s, w, h, wt, bulge) => rings.push({ m: mw.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, -s)), w, h, e: 2.2, wt, bulge });
+      const S = [-.006, .004, .014, .024, .034, j1 - .004, j1 + .002, j1 + .008, j1 + .018, j2 - .004, j2, j2 + .005, j2 + .012, T - .009];
+      for (const s of S) {
+        const w = s < j1 ? .0175 - .006 * Math.min(1, s / j1) : .0118 - .0022 * (s - j1) / (T - j1);
+        const h = s < j1 ? w * .92 : w * .86;
+        const wt = s < .01 ? [[root, ss(.012, -.004, s)], [c0, 1 - ss(.012, -.004, s)]] : blendW(s, [j1, j2], bs, .005);
+        mk(s, w, h, wt, th => 1 + .05 * Math.max(0, Math.sin(th)));
+      }
+      for (let k = 1; k <= tipRings; k++) { const a = k / tipRings * Math.PI / 2, w = .0096 * .78 * Math.cos(a) + 1e-4;
+        mk(T - .009 + .009 * Math.sin(a), w, w * .84, [[c2, 1]]); }
+      loft(rings, 12, true);
+      const nail = new THREE.Mesh(nailGeo, nailM); nail.scale.set(.0062, .0016, .009);
+      nail.position.set(0, .0068, -(L[2] - .0135)); nail.rotation.x = .08; c2.add(nail);
+    }
+
+    const geo = mesh.geometry;
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(SI, 4));
+    geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(SW, 4));
+    geo.setIndex(IDX); geo.computeVertexNormals();
+    mesh.bind(new THREE.Skeleton(bones), new THREE.Matrix4());
+    mesh.frustumCulled = false; mesh.castShadow = true;
+    const tips = fingers.map((bs, i) => { const t = new THREE.Object3D(); t.position.z = -FING[i].L[2]; bs[2].add(t); return t; });
+    const tt = new THREE.Object3D(); tt.position.z = -.026; c2.add(tt); tips.push(tt);
+    return { mesh, fingers, thumb: [c0, c1, c2], tips };
   }
   function makeHand(side) {   // side 1 = left, -1 = right
-    const g = new THREE.Group(), frame = new THREE.Group(), fingers = [];
+    const g = new THREE.Group(), frame = new THREE.Group();
     // hand frame -> grip space: fingers (-Z) -> -Y, palm normal (-Y) -> -X (right) / +X (left), thumb -> -Z
     const m = side < 0 ? new THREE.Matrix4().makeBasis(new V3(0, 0, 1), new V3(1, 0, 0), new V3(0, 1, 0))
                        : new THREE.Matrix4().makeBasis(new V3(0, 0, -1), new V3(-1, 0, 0), new V3(0, 1, 0));
     frame.quaternion.setFromRotationMatrix(m);
-    frame.position.set(-side * .034, 0, .012);   // the palm sits against the handle, on the hand's side of it
+    frame.position.set(-side * .03, 0, .012);   // the palm sits against the handle, on the hand's side of it
     g.add(frame);
-    // palm and the back of the hand: a rounded block, wider at the knuckles
-    const palm = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 12), skinM); palm.scale.set(.043, .017, .05); palm.position.set(0, 0, .012); frame.add(palm);
-    const heel = new THREE.Mesh(knuckleGeo, skinM); heel.scale.set(.036, .019, .03); heel.position.set(side * .006, -.002, .045); frame.add(heel);
-    const wrist = new THREE.Mesh(new THREE.CylinderGeometry(.024, .022, .035, 14), skinM); wrist.rotation.x = Math.PI / 2; wrist.scale.set(1, 1, .7); wrist.position.set(0, .002, .072); frame.add(wrist);
-    const wend = new THREE.Mesh(knuckleGeo, skinM); wend.scale.set(.023, .016, .012); wend.position.set(0, .002, .089); frame.add(wend);
-    const len = [[.044, .026, .02], [.047, .029, .021], [.044, .027, .02], [.035, .021, .017]], rad = [.0098, .0102, .0096, .0084];
-    for (let i = 0; i < 4; i++) {
-      const root = new THREE.Group(); root.position.set(side * (i - 1.5) * -.0205, .001, -.034 + Math.abs(i - 1.3) * .004); frame.add(root);
-      let parent = root; const segs = [];
-      for (let k = 0; k < 3; k++) {
-        const r0 = rad[i] * [1, .9, .8][k], r1 = rad[i] * [.9, .8, .72][k];
-        const j = bone(parent, len[i][k], r0, r1, k === 2);
-        if (k) j.position.z = -len[i][k - 1];
-        segs.push({ j }); parent = j;
-      }
-      fingers.push(segs);
-    }
-    // thumb: from the heel of the hand, angled across the palm
-    const th = new THREE.Group(); th.position.set(side * .034, -.008, .028); th.rotation.set(-.35, side * .18, 0); frame.add(th);
-    const t1 = bone(th, .035, .012, .011, false), t2 = bone(t1, .028, .0105, .0095, true); t2.position.z = -.035;
-    g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+    const H = makeHandMesh(side); frame.add(H.mesh);
     g.visible = false; scene.add(g);
-    return { g, fingers, th, t2, side, curl: 0 };
+    return { g, fingers: H.fingers.map(f => f.map(j => ({ j }))), thumb: H.thumb, tips: H.tips, mesh: H.mesh, side, curl: 0 };
   }
   // fingers curl around the handle; a pointing index finger rests on a trigger instead
   function pose(h, curl, point, trig) {
     h.curl += (curl - h.curl) * .4;
     h.fingers.forEach((f, i) => {
-      const c = i === 0 && point ? .35 + .5 * (trig || 0) : h.curl;
-      f.forEach((s, k) => s.j.rotation.x = -c * [1.15, 1.3, .9][k]);   // closes round a handle ~4 cm thick
+      const c = i === 0 && point ? .3 + .45 * (trig || 0) : h.curl;
+      f[0].j.rotation.y = h.side * FING[i].spread * (1 - .8 * c);   // fingers come together in a fist
+      f.forEach((s, k) => s.j.rotation.x = -c * [1.2, 1.35, .95][k]);   // closes round a handle ~4 cm thick
     });
-    h.th.rotation.x = -.35 - h.curl * .45; h.t2.rotation.x = -h.curl * .45;
+    const c = h.curl, [t0, t1, t2] = h.thumb;
+    t0.rotation.set(-c * .2, 0, 0); t1.rotation.x = -.1 - c * .4; t2.rotation.x = -.1 - c * .5;   // thumb closes over the fingers
   }
 
   /* ---------- weapons ---------- */

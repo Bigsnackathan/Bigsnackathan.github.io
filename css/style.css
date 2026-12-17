@@ -54,6 +54,7 @@ button.on { background: #6e0a10; border-color: #d2333b; }
 .keys { position: absolute; bottom: calc(26px + env(safe-area-inset-bottom)); color: #6c6a64; font-size: 10px; letter-spacing: .1em; text-align: center; padding: 0 24px; line-height: 1.8; }
 
 .corner.c2 { right: calc(84px + env(safe-area-inset-right)); }
+.corner.c3 { right: calc(146px + env(safe-area-inset-right)); }
 #dbg { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #dbgText { position: fixed; left: calc(16px + env(safe-area-inset-left)); top: calc(86px + env(safe-area-inset-top)); margin: 0; font: 500 10.5px/1.45 ui-monospace, Menlo, monospace; color: #e8e6e1; text-shadow: 0 1px 2px #000; pointer-events: none; white-space: pre; }
 #panel { position: fixed; top: calc(50px + env(safe-area-inset-top)); right: calc(14px + env(safe-area-inset-right)); width: 270px; max-height: calc(100% - 150px); overflow: auto; background: var(--panel); border: 1px solid var(--line); padding: 12px 14px; display: none; z-index: 3; }
@@ -72,3 +73,4 @@ canvas[data-tool="slice"] { cursor: crosshair; }
 #trail { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
 #trail polyline { fill: none; stroke: #e8e8e8; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; opacity: .85; filter: drop-shadow(0 0 4px rgba(255,60,60,.7)); }
 #vrbtn { position: fixed; right: 14px; top: calc(54px + env(safe-area-inset-top)); z-index: 6; font: 600 12px/1 inherit; letter-spacing: .12em; padding: 10px 14px; background: #e8e8e8; color: #111; border: 0; border-radius: 3px; cursor: pointer; }
+@media (max-width: 520px) { .corner.c3 { top: calc(46px + env(safe-area-inset-top)); right: calc(14px + env(safe-area-inset-right)); } }

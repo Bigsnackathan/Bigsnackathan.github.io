@@ -26,7 +26,7 @@ function makeGore(scene, PH, blood, sfx) {
       if (!g.rest) {
         g.v.y -= 9.82 * dt; g.p.addScaledVector(g.v, dt);
         dq.setFromEuler(new THREE.Euler(g.w.x * dt, g.w.y * dt, g.w.z * dt)); g.q.premultiply(dq);
-        const gy = PH.groundY(g.p.x, g.p.z) + g.s * .6;
+        const gy = PH.groundY(g.p.x, g.p.z, g.p.y) + g.s * .6;
         if (g.p.y < gy) {
           g.p.y = gy;
           if (!g.landed) { g.landed = true; blood.pool(g.p.x, g.p.z, g.s * rnd(2, 4)); if (g.v.length() > 2 && Math.random() < .3) sfx.drip(3); }

@@ -1,5 +1,10 @@
 (() => {
-  const ROOM = 3.6, TEST = location.search.includes('test');
+  const TEST = location.search.includes('test');
+  // which map: ?map=farm|room, else the last one picked
+  let MAP = new URLSearchParams(location.search).get('map');
+  try { if (!MAP) MAP = localStorage.getItem('malform.map'); } catch (e) {}
+  if (MAP !== 'farm') MAP = 'room';
+  const FARM = MAP === 'farm', ROOM = FARM ? 22 : 3.6;
   const $ = id => document.getElementById(id);
   let renderer;
   try { renderer = new THREE.WebGLRenderer({ antialias: true }); }
@@ -14,17 +19,17 @@
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x232427);
-  scene.fog = new THREE.Fog(0x232427, 8, 20);
-  const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, .05, 60);
-  scene.add(new THREE.HemisphereLight(0xdfe3e8, 0x3d3b38, .6));
-  const sun = new THREE.DirectionalLight(0xfff3e2, 1.25);
+  scene.fog = FARM ? new THREE.Fog(0xe2a274, 45, 330) : new THREE.Fog(0x232427, 8, 20);
+  const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, .05, FARM ? 1200 : 60);
+  scene.add(FARM ? new THREE.HemisphereLight(0xffd6b5, 0x8a5634, .62) : new THREE.HemisphereLight(0xdfe3e8, 0x3d3b38, .6));
+  const sun = new THREE.DirectionalLight(FARM ? 0xffc48e : 0xfff3e2, FARM ? 1.7 : 1.25);
   sun.position.set(3.5, 7, 4.5);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   Object.assign(sun.shadow.camera, { left: -5.5, right: 5.5, top: 5.5, bottom: -5.5, near: 1, far: 18 });
   sun.shadow.bias = -.0004; sun.shadow.normalBias = .02;
   scene.add(sun);
-  const rim = new THREE.DirectionalLight(0xb8c6ff, .35); rim.position.set(-4, 3, -5); scene.add(rim);
+  const rim = new THREE.DirectionalLight(FARM ? 0xb7a3c4 : 0xb8c6ff, FARM ? .25 : .35); rim.position.set(-4, 3, -5); scene.add(rim);
 
   function concrete(base, lines) {
     const c = document.createElement('canvas'); c.width = c.height = 512;
@@ -43,6 +48,7 @@
     t.wrapS = t.wrapT = THREE.RepeatWrapping; t.encoding = THREE.sRGBEncoding; t.anisotropy = 4;
     return t;
   }
+  if (!FARM) {
   const ft = concrete('#8b8a86', '#64635f'); ft.repeat.set(4, 4);
   const floorM = new THREE.Mesh(new THREE.PlaneGeometry(ROOM * 2, ROOM * 2), new THREE.MeshStandardMaterial({ map: ft, roughness: .93 }));
   floorM.rotation.x = -Math.PI / 2; floorM.receiveShadow = true; scene.add(floorM);
@@ -52,10 +58,18 @@
     const a = i * Math.PI / 2;
     w.position.set(-Math.sin(a) * ROOM, 2, -Math.cos(a) * ROOM); w.rotation.y = a; w.receiveShadow = true; scene.add(w);
   }
+  }
 
   const sfx = makeAudio();
-  const PH = makePhysics(scene, ROOM);
-  const blood = makeBlood(renderer, scene, ROOM, sfx, PH.groundY);
+  const PH = makePhysics(scene, ROOM, MAP);
+  const farm = FARM ? buildFarm(scene, PH, renderer) : null;
+  if (FARM) {
+    // the low evening sun: long shadows across the yard; the shadow box covers the yard, the silo and the barn's end
+    sun.position.copy(farm.sunDir).multiplyScalar(40);
+    Object.assign(sun.shadow.camera, { left: -15, right: 15, top: 15, bottom: -15, near: 5, far: 90 });
+    sun.shadow.camera.updateProjectionMatrix(); sun.shadow.bias = -.0006;
+  }
+  const blood = makeBlood(renderer, scene, ROOM, sfx, PH.groundY, FARM ? { floorHalf: 11, floorPx: 110, walls: false } : null);
   const gore = makeGore(scene, PH, blood, sfx);
   let gltfScene = null, guys = [], sel = null, layer = 0, tool = 'shoot', timeScale = 1, slow = false;
   const layers = [
@@ -112,7 +126,7 @@
 
   /* ---------- characters ---------- */
   // spawn points on plain level floor, well clear of the ice, the mat, the ramp, the crate and the bench
-  const SPAWN = [{ x: 0, z: .2, h: 0 }, { x: -1.3, z: .3, h: .5 }, { x: 1.4, z: .2, h: -.5 }, { x: .9, z: -1.3, h: 2.6 }, { x: -1.6, z: -1.0, h: 2.0 }];
+  const SPAWN = FARM ? farm.spawn : [{ x: 0, z: .2, h: 0 }, { x: -1.3, z: .3, h: .5 }, { x: 1.4, z: .2, h: -.5 }, { x: .9, z: -1.3, h: 2.6 }, { x: -1.6, z: -1.0, h: 2.0 }];
   function makeOne(i) {
     const model = THREE.SkeletonUtils.clone(gltfScene), meshes = [];
     let skin = null;
@@ -225,7 +239,7 @@
       if (moved > 7) { yaw -= dx * .006; pitch = THREE.MathUtils.clamp(pitch + dy * .005, -.05, 1.35); }
     } else if (ptrs.size === 2) {
       const [a, b] = [...ptrs.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (pinch) dist = THREE.MathUtils.clamp(dist * pinch / d, 1.3, 9);
+      if (pinch) dist = THREE.MathUtils.clamp(dist * pinch / d, 1.3, FARM ? 16 : 9);
       pinch = d;
     }
   });
@@ -237,7 +251,7 @@
   };
   el.addEventListener('pointerup', up);
   el.addEventListener('pointercancel', up);
-  el.addEventListener('wheel', e => { dist = THREE.MathUtils.clamp(dist * Math.exp(e.deltaY * .001), 1.3, 9); e.preventDefault(); }, { passive: false });
+  el.addEventListener('wheel', e => { dist = THREE.MathUtils.clamp(dist * Math.exp(e.deltaY * .001), 1.3, FARM ? 16 : 9); e.preventDefault(); }, { passive: false });
 
   function marker(x, y, cls) {
     const m = document.createElement('div'); m.className = 'hm ' + cls; m.style.left = x + 'px'; m.style.top = y + 'px';
@@ -458,6 +472,10 @@
   const mute = () => { sfx.init(); $('mute').classList.toggle('on', sfx.toggle()); };
   const togglePanel = () => { $('panel').classList.toggle('open'); $('tune').classList.toggle('on', $('panel').classList.contains('open')); };
   $('reset').onclick = reset; $('slow').onclick = toggleSlow; $('xray').onclick = nextLayer; $('mute').onclick = mute; $('tune').onclick = togglePanel;
+  // maps: switching rebuilds the world, so it reloads with the other map
+  $('map').textContent = FARM ? 'MAP: FARM' : 'MAP: ROOM';
+  $('map').onclick = () => { const next = FARM ? 'room' : 'farm'; try { localStorage.setItem('malform.map', next); } catch (e) {}
+    const u = new URL(location.href); u.searchParams.set('map', next); location.href = u; };
   addEventListener('keydown', e => {
     if (e.repeat || e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
@@ -595,7 +613,7 @@
     frameMs = frameMs * .9 + (performance.now() - t0) * .1;
   }
   window.__malform = {
-    ready: false, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, gashWorld, shootRay, gore, scene,
+    ready: false, MAP, farm, renderer, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, gashWorld, shootRay, gore, scene,
     get vr() { return vr; },
     get sel() { return sel; }, set sel(g) { sel = g; },
     advance(seconds) { for (let t = 0; t < seconds - 1e-9; t += 1 / 60) frame(1 / 60); },

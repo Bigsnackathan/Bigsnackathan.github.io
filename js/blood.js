@@ -1,7 +1,9 @@
 /* Blood in the room, ported from Blacktop Knuckles (scripts/blood3d.js): glossy teardrop drops,
    splats with a wet sheen, raised beads that dry dark, splash crowns.
    Added here: blood on the walls, which runs down them in drips, and spreading pools. */
-function makeBlood(renderer, scene, ROOM, sfx, groundY) {
+function makeBlood(renderer, scene, ROOM, sfx, groundY, opt) {
+  opt = opt || {};
+  const FH = opt.floorHalf || ROOM, FPX = opt.floorPx || 200;   // the painted floor: half-size (m) and pixels per metre
   groundY = groundY || (() => 0);
   const V3 = THREE.Vector3, rnd = (a, b) => a + Math.random() * (b - a), clamp = THREE.MathUtils.clamp;
   const WALL_H = 4;
@@ -34,10 +36,10 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
     SURF.push(s);
     return s;
   }
-  const floor = surface(ROOM * 2, ROOM * 2, 200, new V3(0, .014, 0), 0, -Math.PI / 2);
-  floor.uv = p => [(p.x + ROOM) * floor.px, (p.z + ROOM) * floor.px];
+  const floor = surface(FH * 2, FH * 2, FPX, new V3(0, .014, 0), 0, -Math.PI / 2);
+  floor.uv = p => [(p.x + FH) * floor.px, (p.z + FH) * floor.px];
   const walls = [];
-  for (let i = 0; i < 4; i++) {
+  if (opt.walls !== false) for (let i = 0; i < 4; i++) {
     const a = i * Math.PI / 2, n = new V3(Math.sin(a), 0, Math.cos(a)), ax = new V3(Math.cos(a), 0, -Math.sin(a));
     const s = surface(ROOM * 2, WALL_H, 100, n.clone().multiplyScalar(-ROOM + .003).setY(WALL_H / 2), a);
     s.n = n; s.ax = ax;
@@ -45,7 +47,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
     walls.push(s);
   }
   const lim = ROOM - .006;
-  const wallOf = p => p.z < -lim ? walls[0] : p.x < -lim ? walls[1] : p.z > lim ? walls[2] : p.x > lim ? walls[3] : null;
+  const wallOf = p => !walls.length ? null : p.z < -lim ? walls[0] : p.x < -lim ? walls[1] : p.z > lim ? walls[2] : p.x > lim ? walls[3] : null;
 
   function mark(s, u, v, r) {   // grow the region that needs re-uploading
     const b = s.box || (s.box = [1e9, 1e9, -1e9, -1e9]);
@@ -187,9 +189,9 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY) {
         q.p.clampScalar(-lim, lim);
         if (q.m) { if (Math.random() < .5) paint(w, q.p, q.r * rnd(2, 3), null, 1, rnd(.25, .5)); }
         else { paint(w, q.p, q.r * rnd(2.2, 3.6), q.v.clone().addScaledVector(w.n, vn), e, rnd(.75, .95)); if (q.r > .0045 && Math.random() < .3) run(w, q.p, q.r * rnd(25, 55)); }
-      } else if (q.p.y <= groundY(q.p.x, q.p.z) + .003) {
+      } else if (q.p.y <= groundY(q.p.x, q.p.z, q.p.y) + .003) {
         dead = true;
-        if (groundY(q.p.x, q.p.z) > .02) { PT[i] = PT[PT.length - 1]; PT.pop(); continue; }
+        if (groundY(q.p.x, q.p.z, q.p.y) > .02 || Math.abs(q.p.x) > FH || Math.abs(q.p.z) > FH) { PT[i] = PT[PT.length - 1]; PT.pop(); continue; }
         const sp = q.v.length(), vn = Math.max(.04, -q.v.y), e = clamp(sp / vn, 1, 4);
         const hl = Math.hypot(q.v.x, q.v.z), dx = hl > 1e-4 ? q.v.x / hl : 1, dz = hl > 1e-4 ? q.v.z / hl : 0;
         if (q.m) { if (Math.random() < .5) paint(floor, q.p, q.r * rnd(2, 3), null, 1, rnd(.3, .55)); PT[i] = PT[PT.length - 1]; PT.pop(); continue; }
