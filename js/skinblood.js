@@ -37,20 +37,30 @@ function makeSkinBlood(mesh, blood) {
   const m = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
   m.onBeforeCompile = sh => {
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float blood;\nattribute float bruise;\nvarying float vBlood;\nvarying float vBruise;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlood = blood; vBruise = bruise;');
+      .replace('#include <common>', '#include <common>\nattribute float blood;\nattribute float bruise;\nattribute float cloth;\nvarying float vBlood;\nvarying float vBruise;\nvarying float vCloth;\nvarying vec3 vBind;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlood = blood; vBruise = bruise; vCloth = cloth; vBind = position;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vBlood;\nvarying float vBruise;')
+      .replace('#include <common>', '#include <common>\nvarying float vBlood;\nvarying float vBruise;\nvarying float vCloth;\nvarying vec3 vBind;\nfloat hsh(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }')
       .replace('#include <color_fragment>', `#include <color_fragment>
+        // what he's wearing: tan skin, teal shirt, blue denim overalls, grey shoes (colours given in sRGB)
+        // which garment, worked out per pixel from where this point sits on him in the T-pose (crisp edges, any mesh)
+        float ax = abs(vBind.x), y = vBind.y;
+        float cl = y < .088 ? 3. : ax >= .528 ? 0. : (ax > .132 && y > 1.29) ? 1. : y >= 1.43 ? 0. : y < 1.265 ? 2. : (ax > .048 && ax < .086) ? 2. : 1.;
+        vec3 tan = vec3(.78, .58, .42), teal = vec3(.2, .76, .64), denim = vec3(.12, .3, .78), shoe = vec3(.42, .42, .43);
+        vec3 wear = cl < .5 ? tan : cl < 1.5 ? teal : cl < 2.5 ? denim : shoe;
+        // cloth isn't flat colour: a fine weave and a little unevenness
+        float weave = cl > .5 ? (hsh(floor(vBind * 220.)) - .5) * .022 : (hsh(floor(vBind * 300.)) - .5) * .012;
+        if (cl > 1.5 && cl < 2.5) weave -= .05 * smoothstep(.004, 0., abs(y - 1.265)) + .05 * smoothstep(.003, 0., min(abs(ax - .048), abs(ax - .086))) * step(1.265, y);   // seams
+        diffuseColor.rgb = pow(clamp(wear + weave, 0., 1.), vec3(2.2));
         // a bruise: red and faint as it comes up, then deep blue-purple; mottled, darkest in the middle
         float br = clamp(vBruise, 0., 1.3);
         vec3 bruiseC = mix(vec3(.5, .2, .22), vec3(.2, .1, .24), smoothstep(.2, .8, br));
-        diffuseColor.rgb = mix(diffuseColor.rgb, bruiseC * (1. - .3 * smoothstep(.6, 1.2, br)), smoothstep(.03, .45, br) * .9);
+        diffuseColor.rgb = mix(diffuseColor.rgb, pow(bruiseC, vec3(2.2)) * 1.4 * (1. - .3 * smoothstep(.6, 1.2, br)), smoothstep(.03, .45, br) * .9 * (1. - step(.5, cl)));
         float bl = smoothstep(.16, .42, vBlood);
         vec3 bc = mix(vec3(.2,.006,.01), vec3(.07,.0,.003), smoothstep(.6, 2.2, vBlood));
-        diffuseColor.rgb = mix(diffuseColor.rgb, bc, bl);
+        diffuseColor.rgb = mix(diffuseColor.rgb, bc * (cl > .5 ? .55 : 1.), bl);
         if (gl_FrontFacing) diffuseColor.rgb = vec3(.2, .012, .02);   // this model's outside is wound as back faces: front faces are the inside`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, .14, bl); if (gl_FrontFacing) roughnessFactor = .22;');
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = (cl > .5 ? .9 : .5); roughnessFactor = mix(roughnessFactor, .14, bl); if (gl_FrontFacing) roughnessFactor = .22;');
   };
   m.side = THREE.DoubleSide;   // (already double-sided in the model) holes in the skin show raw flesh
   m.customProgramCacheKey = () => 'skinblood';

@@ -126,6 +126,7 @@
     });
     // each character keeps its own blood on its own skin
     skin.geometry = skin.geometry.clone(); skin.material = skin.material.clone();
+    dressUp(skin.geometry);   // his clothes are painted on the skin (before the slicer copies it)
     skin.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e3); skin.geometry.boundingBox = null;
     skin.material.envMap = blood.ENV; skin.material.envMapIntensity = .35;
     scene.add(model);

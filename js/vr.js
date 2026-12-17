@@ -11,7 +11,7 @@ function makeVR(o) {
   const R = { presenting: false, rig, hands: [], sim: null };
 
   /* ---------- hands: palm, four fingers and a thumb that curl with grip and trigger ---------- */
-  const skinM = new THREE.MeshStandardMaterial({ color: 0x8c8c8c, roughness: .7 });
+  const skinM = new THREE.MeshStandardMaterial({ color: 0xc8966b, roughness: .6 });   // the player's hands: tan, like him
   function makeHand(side) {   // side 1 = left, -1 = right; built in grip space (-Z forward, +Y up)
     const g = new THREE.Group(), fingers = [];
     const palm = new THREE.Mesh(new THREE.BoxGeometry(.085, .026, .095), skinM); palm.position.set(0, 0, .01); g.add(palm);
