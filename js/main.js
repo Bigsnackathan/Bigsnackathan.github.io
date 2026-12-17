@@ -111,7 +111,8 @@
   }
 
   /* ---------- characters ---------- */
-  const SPAWN = [{ x: 0, z: .2, h: 0 }, { x: -1.5, z: 1.4, h: .5 }, { x: 1.6, z: .9, h: -.5 }, { x: .2, z: -1.6, h: 3.1 }, { x: -1.8, z: -1.2, h: 1.6 }];
+  // spawn points on plain level floor, well clear of the ice, the mat, the ramp, the crate and the bench
+  const SPAWN = [{ x: 0, z: .2, h: 0 }, { x: -1.3, z: .3, h: .5 }, { x: 1.4, z: .2, h: -.5 }, { x: .9, z: -1.3, h: 2.6 }, { x: -1.6, z: -1.0, h: 2.0 }];
   function makeOne(i) {
     const model = THREE.SkeletonUtils.clone(gltfScene), meshes = [];
     let skin = null;
@@ -597,6 +598,7 @@
     get vr() { return vr; },
     get sel() { return sel; }, set sel(g) { sel = g; },
     advance(seconds) { for (let t = 0; t < seconds - 1e-9; t += 1 / 60) frame(1 / 60); },
+    frame(dt) { frame(Math.min(.033, dt)); },
     render() { renderer.render(scene, camera); drawDebug(); },
     view(y, p, d, f) { yaw = y; pitch = p; dist = d; if (f) { focus.copy(f); follow = false; }
       camera.position.set(focus.x + Math.sin(yaw) * Math.cos(pitch) * dist, focus.y + Math.sin(pitch) * dist, focus.z + Math.cos(yaw) * Math.cos(pitch) * dist); camera.lookAt(focus); camera.updateMatrixWorld(); },

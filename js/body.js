@@ -115,6 +115,10 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
 
   function reset() {
     G.mode = 'idle'; G.health = 100; G.cons = 1; G.t = 0; G.mu = 1;
+    // nothing from before carries over: every balance timer, reflex and leftover state starts clean
+    devT = 0; tiltT = 0; tipT = 0; pullT = 0; bumpT = 0; downT = 0; stillT = 0; calmT = 0;
+    roll = null; brace = null; rise = null; step = null; sleeping = false; G.why = ''; G.lying = null; wobPh = rnd(0, 6.3);
+    G.settle = 1.2;   // a moment to settle on his feet after spawning: only a real hit can put him down in it
     for (const w of G.wounds) w.mesh.parent && w.mesh.parent.remove(w.mesh);
     G.wounds.length = 0;
     dropRag();
@@ -225,7 +229,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       }
       // has he lost it? capture point out of reach, chest tipped over, knees gone, or just out of balance
       const tilt = v(0, 1, 0).applyQuaternion(Qof(P.chest.b)).angleTo(UP); tiltT = tilt > 1.15 ? tiltT + dt : 0;
-      if (balance <= 0 || cp.distanceTo(mid) > 1.02 || devT > .25 || tiltT > .35 || tilt > 2.1 || P.pelvis.b.position.y - Math.min(feet[0].y, feet[1].y) < .3) { G.why = [balance.toFixed(2), cp.distanceTo(mid).toFixed(2), tilt.toFixed(2), P.pelvis.b.position.y.toFixed(2)].join(' '); fall(); return false; }
+      if (G.settle > 0) { balance = Math.max(balance, .6); devT = 0; tiltT = 0; }
+      else if (balance <= 0 || cp.distanceTo(mid) > 1.02 || devT > .25 || tiltT > .35 || tilt > 2.1 || P.pelvis.b.position.y - Math.min(feet[0].y, feet[1].y) < .3) { G.why = [balance.toFixed(2), cp.distanceTo(mid).toFixed(2), tilt.toFixed(2), P.pelvis.b.position.y.toFixed(2)].join(' '); fall(); return false; }
     }
     crouch = Math.max(0, crouch - dt * (stumbling ? .05 : .2));
     const hurtCrouch = Math.max(legHurt(0), legHurt(1)) * .05 + Math.max(0, 60 - G.health) * .0012;
@@ -800,7 +805,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   const sm = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
   function wake() { if (!sleeping) return; sleeping = false; for (const b of OWN.bodies) { b.allowSleep = false; b.wakeUp(); } }
   G.pre = dt => {
-    G.t += dt;
+    G.t += dt; if (G.settle > 0) G.settle -= dt;
     const alive = G.health > 0;
     if (G.mode !== 'rag' && (G.health <= 0 || G.cons < .25)) fall(G.health <= 0 ? .25 : .1);
     for (const p of ORDER) p.weak *= Math.exp(-dt * (p.n === 'head' ? 6.5 : 5));
@@ -994,6 +999,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   // kind: 'shot' (entry + exit wound) or 'punch' (no wound)
   function hit(point, normal, dir, o = {}) {
     const kind = o.kind || 'shot';
+    G.settle = 0;
     const nh0 = G.near(point), p = nh0 && nh0.d < .05 ? P[nh0.body.part.n] : partAt(point);
     const wasUp = G.mode === 'idle' || G.mode === 'stumble';
     p.weak = .9; if (p.par) P[p.par].weak = Math.max(P[p.par].weak, .4);
@@ -1405,7 +1411,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   const GRAB_UP = 320, GRAB_DOWN = 520;   // newtons: a hand on a standing man vs dragging a body
   function setGrabForce(f) { if (grab) for (const eq of grab.con.equations) { eq.maxForce = f; eq.minForce = -f; } }
   function grabAt(point) {
-    wake();
+    wake(); G.settle = 0;
     if (G.mode === 'idle') { G.mode = 'stumble'; calmT = 0; }
     const nn = G.near(point), p = nn && nn.d < .08 ? nn.body.part : partAt(point), b = nn && nn.d < .08 ? nn.body : bodyOf(p);
     kin = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, collisionFilterGroup: 0, collisionFilterMask: 0 });
