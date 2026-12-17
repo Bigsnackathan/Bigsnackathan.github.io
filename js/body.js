@@ -1164,6 +1164,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       const d = (b.position.x - P0.x) * N.x + (b.position.y - P0.y) * N.y + (b.position.z - P0.z) * N.z, sd = d > 0 ? 1 : -1;
       for (const i of bodyBones(b).bones) sideOf.set(i, sd);
     }
+    slicerFrame.n++;
     const res = slicer.cut(entries.map(e => ({ bones: e.bones, keep: e.keep, spare: e.spare, main: e.main })), sideOf);
     G.lastCut = res; G.stumps = STUMPS;
     // split the physics bodies
@@ -1232,7 +1233,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       if (torsoN(n)) torso = true; if (n === 'head') head = true;
     }
     skinBlood.rebuild();
-    if (res.edge) skinBlood.soak(res.edge, 1.9, 5);   // the skin around a cut is soaked
+    if (res.edge) skinBlood.soak(res.edge, 1.4, 3);   // the skin around a cut is soaked
     sfx.flesh(); sfx.flesh();
     // what it does to him
     if (head || P.head.cut || P.chest.cut) { hurt(1e3); G.cons = 0; }
@@ -1300,6 +1301,41 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     return made;
   }
   G.gash = gash;
+
+  /* ---------- a hole punched clean through him (a closed loop drawn on him) ---------- */
+  // a chunk the hole removed entirely: it stops existing (no joints, no collisions; its skin is already gone)
+  function ghost(b) {
+    for (const n of RAGN) if (C[n] && (C[n].bodyA === b || C[n].bodyB === b)) removeJoint(n);
+    b.collisionFilterGroup = 0; b.collisionFilterMask = 0; b.ghost = true;
+    b.velocity.set(0, 0, 0); b.angularVelocity.set(0, 0, 0); b.type = CANNON.Body.KINEMATIC; b.mass = 0; b.updateMassProperties();
+    regroup(); cleanSkin();
+  }
+  G.ghost = ghost;
+  function hole(poly, cam, Wd, Hd) {
+    if (!slicer) return null;
+    wake(); if (G.mode !== 'rag') fall(.15);
+    const res = slicer.hole(poly, cam, Wd, Hd); slicerFrame.n++;
+    if (!res.removed) return null;
+    cleanSkin(); skinBlood.rebuild(); skinBlood.soak(res.edge, 1.3, 2);
+    const avg = l => l.reduce((a, p) => a.add(p), new V3()).divideScalar(Math.max(1, l.length));
+    const F = avg(res.front), B = res.back.length ? avg(res.back) : F.clone();
+    const through = B.clone().sub(F); const depth = through.length(); const dir = depth > 1e-4 ? through.divideScalar(depth) : v(0, 0, -1).applyQuaternion(cam.quaternion);
+    const nb = G.near(F.clone().lerp(B, .5)), body = nb ? nb.body : P.chest.b, part = body.part.n;
+    const R = res.front.reduce((m, p) => Math.max(m, p.distanceTo(F)), 0);
+    // both open ends bleed; what was punched out sprays out of the back
+    stump(body, F, dir.clone().negate(), Math.max(.015, R * .6), part);
+    stump(body, B, dir, Math.max(.015, R * .6), part);
+    blood.burst(F, dir.clone().negate(), 40 + R * 600, .8); blood.burst(B, dir, 90 + R * 1200, 2.2);
+    if (gore) { gore.gibs(B, dir, Math.round(6 + R * 120), 1.2); if ((part === 'belly' || part === 'pelvis') && R > .03) gore.guts(body, F, dir.clone().negate().add(v(0, -.5, 0)).normalize(), G); }
+    sfx.flesh(); sfx.flesh();
+    if (part === 'head' || part === 'jaw' && R > .04 || part === 'chest' && R > .03) { hurt(1e3); G.cons = 0; }
+    else if (torsoN(part)) { hurt(35 + R * 600); G.cons -= .5; }
+    else { hurt(15); G.cons -= .2; }
+    if (G.health > 0) sfx.grunt();
+    G.holes = (G.holes || 0) + 1;
+    return { part, radius: R, wall: res.wall, removed: res.removed };
+  }
+  G.hole = hole;
 
   function bodyDist(b, p) {   // distance from a point to one body's surface
     let best = 1e9;

@@ -8,6 +8,7 @@
       when a body part is cut through its middle); vertices left behind lose any weight on the bones that left.
    5. Both open faces get a cap (skin rim, fat, muscle, bone and marrow), skinned to their own side so they move with it.
    Pieces can be cut again. reset() restores the original mesh. */
+const slicerFrame = { n: 0 };   // bumped once per frame by the game loop
 function makeSlicer(model, skin) {
   const V3 = THREE.Vector3, M4 = THREE.Matrix4;
   const original = skin.geometry;
@@ -316,6 +317,193 @@ function makeSlicer(model, skin) {
     return changed;
   }
 
+  /* A hole punched straight through along the view: everything whose screen position is inside the drawn loop is
+     removed (triangles crossing the loop's edge are split exactly on it), and the tunnel is lined with flesh walls
+     that run from where the loop enters the body to where it comes out the back, skinned so they move with him.
+     poly: [[x, y], ...] screen pixels, closed. cam: the camera. W, H: viewport size. */
+  function hole(poly, cam, Wd, Hd) {
+    model.updateMatrixWorld(true); prepSkin();
+    const attrs = geo.attributes, n = attrs.position.count, names = Object.keys(attrs);
+    const PM = new M4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    const SX = new Float32Array(n), SY = new Float32Array(n), WP = new Float32Array(n * 3), F = new Float32Array(n);
+    // signed distance (px) to the loop: negative inside
+    const np = poly.length;
+    let bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9; for (const [x, y] of poly) { bx0 = Math.min(bx0, x); by0 = Math.min(by0, y); bx1 = Math.max(bx1, x); by1 = Math.max(by1, y); }
+    function sdf(x, y) {
+      if (x < bx0 - 40 || x > bx1 + 40 || y < by0 - 40 || y > by1 + 40) return 40;
+      let d = 1e9, inside = false;
+      for (let i = 0, j = np - 1; i < np; j = i++) {
+        const [xi, yi] = poly[i], [xj, yj] = poly[j];
+        if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+        const ex = xj - xi, ey = yj - yi, l2 = ex * ex + ey * ey || 1, t = Math.max(0, Math.min(1, ((x - xi) * ex + (y - yi) * ey) / l2));
+        d = Math.min(d, Math.hypot(x - xi - ex * t, y - yi - ey * t));
+      }
+      return inside ? -d : d;
+    }
+    const v4 = new THREE.Vector4();
+    for (let i = 0; i < n; i++) {
+      worldPos(i, t3); WP[i * 3] = t3.x; WP[i * 3 + 1] = t3.y; WP[i * 3 + 2] = t3.z;
+      v4.set(t3.x, t3.y, t3.z, 1).applyMatrix4(PM);
+      SX[i] = (v4.x / v4.w + 1) / 2 * Wd; SY[i] = (1 - v4.y / v4.w) / 2 * Hd;
+      F[i] = v4.w > 0 ? sdf(SX[i], SY[i]) : 40;
+      if (Math.abs(F[i]) < 1e-3) F[i] = 1e-3;
+    }
+    // depth of the body under a screen point: every skin surface the view ray passes, nearest first
+    const ST = skinTris.a, camPos = new V3().setFromMatrixPosition(cam.matrixWorld);
+    // only triangles near the loop on screen can be under it
+    const near = [];
+    for (let t = 0; t < skinTris.n; t += 3) {
+      const a = ST[t], b = ST[t + 1], c = ST[t + 2];
+      if (Math.max(SX[a], SX[b], SX[c]) < bx0 - 12 || Math.min(SX[a], SX[b], SX[c]) > bx1 + 12 || Math.max(SY[a], SY[b], SY[c]) < by0 - 12 || Math.min(SY[a], SY[b], SY[c]) > by1 + 12) continue;
+      near.push(t);
+    }
+    function surfaces(x, y) {
+      const out = [];
+      for (const t of near) {
+        const a = ST[t], b = ST[t + 1], c = ST[t + 2];
+        const ax = SX[a], ay = SY[a], bxx = SX[b], byy = SY[b], cx = SX[c], cy = SY[c];
+        if (x < Math.min(ax, bxx, cx) || x > Math.max(ax, bxx, cx) || y < Math.min(ay, byy, cy) || y > Math.max(ay, byy, cy)) continue;
+        const den = (byy - cy) * (ax - cx) + (cx - bxx) * (ay - cy); if (Math.abs(den) < 1e-9) continue;
+        const l1 = ((byy - cy) * (x - cx) + (cx - bxx) * (y - cy)) / den, l2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / den, l3 = 1 - l1 - l2;
+        if (l1 < 0 || l2 < 0 || l3 < 0) continue;
+        const p = new V3(WP[a * 3] * l1 + WP[b * 3] * l2 + WP[c * 3] * l3, WP[a * 3 + 1] * l1 + WP[b * 3 + 1] * l2 + WP[c * 3 + 1] * l3, WP[a * 3 + 2] * l1 + WP[b * 3 + 2] * l2 + WP[c * 3 + 2] * l3);
+        out.push({ p, d: p.distanceTo(camPos), v: l1 >= l2 && l1 >= l3 ? a : l2 >= l3 ? b : c });
+      }
+      out.sort((u, w) => u.d - w.d);
+      // merge surfaces closer than 5 mm (seams, duplicated vertices)
+      const m = []; for (const s of out) if (!m.length || s.d - m[m.length - 1].d > .005) m.push(s);
+      return m;
+    }
+    // the tunnel wall: samples around the loop, each from where the ray enters him to where it leaves
+    const ring = [];
+    { let per = 0; for (let i = 0; i < np; i++) { const [x0, y0] = poly[i], [x1, y1] = poly[(i + 1) % np]; per += Math.hypot(x1 - x0, y1 - y0); }
+      const step = Math.max(5, per / 64); let acc = 0;
+      for (let i = 0; i < np; i++) {
+        const [x0, y0] = poly[i], [x1, y1] = poly[(i + 1) % np], L = Math.hypot(x1 - x0, y1 - y0);
+        for (let s = (step - acc) % step; s < L; s += step) { const u = s / L; ring.push([x0 + (x1 - x0) * u, y0 + (y1 - y0) * u]); }
+        acc = (acc + L) % step;
+      }
+    }
+    const walls = ring.map(([x, y]) => { const s = surfaces(x, y); return s.length >= 2 ? [s[0], s[s.length > 2 && s[1].d - s[0].d < .03 ? 2 : 1]] : null; });
+    // split triangles on the loop's edge; keep only the outside
+    const add = {}; for (const k of names) add[k] = [];
+    let count = n; const ec = new Map();
+    const newV = (u, w) => {
+      const key = u < w ? u * 1e6 + w : w * 1e6 + u; let e = ec.get(key); if (e != null) return e;
+      const t = Math.min(.999, Math.max(.001, F[u] / (F[u] - F[w]))), src = F[u] > 0 ? u : w;
+      for (const k of names) {
+        const a = attrs[k], sz = a.itemSize, arr = a.array;
+        if (k === 'skinIndex' || k === 'skinWeight') for (let c = 0; c < sz; c++) add[k].push(arr[src * sz + c]);
+        else for (let c = 0; c < sz; c++) add[k].push(arr[u * sz + c] + (arr[w * sz + c] - arr[u * sz + c]) * t);
+      }
+      ec.set(key, count); return count++;
+    };
+    const out = U32(skinTris.n + 3000); let removed = 0;
+    for (let t = 0; t < skinTris.n; t += 3) {
+      const tri = [ST[t], ST[t + 1], ST[t + 2]], ins = tri.map(i => F[i] < 0), m = ins[0] + ins[1] + ins[2];
+      if (m === 0) { push3(out, tri[0], tri[1], tri[2]); continue; }
+      removed++;
+      if (m === 3) continue;
+      if (m === 1) {   // one corner inside: keep the quad outside it
+        let r = 0; while (!ins[r]) r++;
+        const o = tri[r], p = tri[(r + 1) % 3], q = tri[(r + 2) % 3], ep = newV(o, p), eq = newV(o, q);
+        push3(out, p, q, eq); push3(out, p, eq, ep);
+      } else {         // two inside: keep the corner outside
+        let r = 0; while (ins[r]) r++;
+        const o = tri[r], p = tri[(r + 1) % 3], q = tri[(r + 2) % 3];
+        push3(out, o, newV(o, p), newV(o, q));
+      }
+    }
+    // caps of earlier cuts inside the loop go too
+    const capKeep = U32(capTris.n + 3);
+    for (let t = 0; t < capTris.n; t += 3) { const a = capTris.a[t], b = capTris.a[t + 1], c = capTris.a[t + 2]; if (!(a < n && b < n && c < n && F[a] < 0 && F[b] < 0 && F[c] < 0)) push3(capKeep, a, b, c); }
+    capTris = capKeep;
+    // wall vertices: bind position = the inverse of the skinning of the vertex they copy their weights from
+    const wall = { pos: [], nor: [], uv: [], si: [], sw: [] }, SIa = attrs.skinIndex.array, SWa = attrs.skinWeight.array;
+    const Mv = new M4(), Mi = new M4(), N3 = new THREE.Matrix3();
+    const cx0 = ring.reduce((s, p) => s + p[0], 0) / Math.max(1, ring.length), cy0 = ring.reduce((s, p) => s + p[1], 0) / Math.max(1, ring.length);
+    const wallBase = count;
+    let wcount = 0; const wIdx = [];
+    function wallVert(sf, inward, u, v) {
+      const src = sf.v, e = Mv.elements; e.fill(0);
+      for (let k = 0; k < 4; k++) { const w = SWa[src * 4 + k]; if (w <= 0) continue; const o = SIa[src * 4 + k] * 16; for (let q = 0; q < 16; q++) e[q] += w * BM[o + q]; }
+      Mi.copy(Mv).invert();
+      const bp = sf.p.clone().applyMatrix4(Mi), bn = inward.clone().applyMatrix3(N3.setFromMatrix4(Mi)).normalize();
+      wall.pos.push(bp.x, bp.y, bp.z); wall.nor.push(bn.x, bn.y, bn.z); wall.uv.push(u, v);
+      for (let k = 0; k < 4; k++) { wall.si.push(SIa[src * 4 + k]); wall.sw.push(SWa[src * 4 + k]); }
+      return wallBase + (wcount++);
+    }
+    const wallTris = [];
+    const R = ring.length;
+    const vf = [], vb = [];
+    for (let i = 0; i < R; i++) {
+      const w = walls[i]; if (!w) { vf.push(-1); vb.push(-1); continue; }
+      const ang = Math.atan2(ring[i][1] - cy0, ring[i][0] - cx0);
+      const front = w[0].p, back = w[1].p, mid = front.clone().add(back).multiplyScalar(.5);
+      // inward: towards the loop's centre line, across the tunnel
+      const cen = new V3(); { const rays = [ring[(i + (R >> 1)) % R]]; const o = walls[(i + (R >> 1)) % R]; if (o) cen.copy(o[0].p).add(o[1].p).multiplyScalar(.5); else cen.copy(mid); }
+      const inward = cen.clone().sub(mid); inward.addScaledVector(back.clone().sub(front).normalize(), -inward.dot(back.clone().sub(front).normalize())); if (inward.lengthSq() < 1e-8) inward.set(0, 1, 0); inward.normalize();
+      const u = .5 + .42 * Math.cos(ang), r2 = .42;
+      vf.push(wallVert(w[0], inward, u, .5 + r2 * Math.sin(ang)));
+      vb.push(wallVert(w[1], inward, .5 + .28 * Math.cos(ang), .5 + .28 * Math.sin(ang)));
+    }
+    for (let i = 0; i < R; i++) {
+      const j = (i + 1) % R; if (vf[i] < 0 || vf[j] < 0) continue;
+      if (walls[i][0].p.distanceTo(walls[j][0].p) > .06 || walls[i][1].p.distanceTo(walls[j][1].p) > .06) continue;   // the loop left the body here
+      wallTris.push(vf[i], vb[i], vf[j], vf[j], vb[i], vb[j]);
+    }
+    for (let t = 0; t < wallTris.length; t += 3) push3(capTris, wallTris[t], wallTris[t + 1], wallTris[t + 2]);
+    // assemble
+    const total = count + wcount, g2 = new THREE.BufferGeometry();
+    for (const k of names) {
+      const a = attrs[k], sz = a.itemSize, arr = new (a.array.constructor)(total * sz);
+      arr.set(a.array); arr.set(add[k], a.array.length);
+      const off = count * sz;
+      if (k === 'position') arr.set(wall.pos, off); else if (k === 'normal') arr.set(wall.nor, off); else if (k === 'uv') arr.set(wall.uv, off);
+      else if (k === 'skinIndex') arr.set(wall.si, off); else if (k === 'skinWeight') arr.set(wall.sw, off);
+      g2.setAttribute(k, new THREE.BufferAttribute(arr, sz, a.normalized));
+    }
+    skinTris = out;
+    g2.setIndex(new THREE.BufferAttribute(joinIdx(), 1));
+    g2.addGroup(0, skinTris.n, 0); g2.addGroup(skinTris.n, capTris.n, 1);
+    g2.boundingSphere = new THREE.Sphere(new V3(), 1e3);
+    const old = geo; geo = g2; skin.geometry = g2; if (old !== original) old.dispose();
+    const edge = [...ec.values()];
+    const fr = walls.filter(Boolean);
+    return { removed, wall: wallTris.length / 3, edge, front: fr.map(w => w[0].p), back: fr.map(w => w[1].p), verts: fr.map(w => w[0].v) };
+  }
+
+  /* Fast ray test for the skinned body. three.js re-skins three vertices per triangle for every ray (100k+ per ray);
+     here the skinned positions are computed once per frame and reused by every ray in that frame. */
+  let RC = null, rcStamp = -1;
+  const e1 = new V3(), e2 = new V3(), pv = new V3(), tv = new V3(), qv = new V3(), A = new V3(), B = new V3(), Cc = new V3();
+  function rcPositions() {
+    const stamp = slicerFrame.n;
+    if (RC && rcStamp === stamp && RC.geo === geo) return RC;
+    model.updateMatrixWorld(true); prepSkin();
+    const n = geo.attributes.position.count, P = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { worldPos(i, t3); P[i * 3] = t3.x; P[i * 3 + 1] = t3.y; P[i * 3 + 2] = t3.z; }
+    let cx = 0, cy = 0, cz = 0; for (let i = 0; i < n; i++) { cx += P[i * 3]; cy += P[i * 3 + 1]; cz += P[i * 3 + 2]; }
+    RC = { geo, P }; rcStamp = stamp;
+    return RC;
+  }
+  skin.raycast = function (raycaster, intersects) {
+    const { P } = rcPositions(), ray = raycaster.ray, o = ray.origin, d = ray.direction, idx = geo.index.array;
+    const groups = geo.groups, end = groups.length > 1 ? groups[1].start + groups[1].count : idx.length;
+    let best = null;
+    for (let t = 0; t < end; t += 3) {
+      const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+      A.set(P[a * 3], P[a * 3 + 1], P[a * 3 + 2]); B.set(P[b * 3], P[b * 3 + 1], P[b * 3 + 2]); Cc.set(P[c * 3], P[c * 3 + 1], P[c * 3 + 2]);
+      e1.subVectors(B, A); e2.subVectors(Cc, A); pv.crossVectors(d, e2);
+      const det = e1.dot(pv); if (det > -1e-9 && det < 1e-9) continue;
+      const inv = 1 / det; tv.subVectors(o, A);
+      const u = tv.dot(pv) * inv; if (u < 0 || u > 1) continue;
+      qv.crossVectors(tv, e1); const w = d.dot(qv) * inv; if (w < 0 || u + w > 1) continue;
+      const dist = e2.dot(qv) * inv; if (dist < raycaster.near || dist > raycaster.far) continue;
+      intersects.push({ distance: dist, point: o.clone().addScaledVector(d, dist), face: { a, b, c }, faceIndex: t / 3, object: this });
+    }
+  };
+
   // vertices weighted both to some of these bones and to others (the seam between two parts)
   function mixed(bones) {
     const a = geo.attributes, si = a.skinIndex.array, sw = a.skinWeight.array, out = [];
@@ -336,5 +524,5 @@ function makeSlicer(model, skin) {
     geo.boundingSphere = new THREE.Sphere(new V3(), 1e3); geo.boundingBox = null;
     for (const s of SPARE) { s.used = false; s.T0inv = null; s.bone.matrix.identity(); }
   }
-  return { classify, cut, unstretch, mixed, spare, driveSpare, reset, boneIndex, SPARE, get geometry() { return geo; } };
+  return { classify, cut, hole, unstretch, mixed, spare, driveSpare, reset, boneIndex, SPARE, get geometry() { return geo; } };
 }

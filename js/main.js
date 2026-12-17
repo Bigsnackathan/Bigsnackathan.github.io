@@ -213,8 +213,75 @@
   const trail = document.querySelector('#trail polyline');
   function drawTrail() { trail.setAttribute('points', stroke ? stroke.map(p => p[0] + ',' + p[1]).join(' ') : ''); }
   function rayAt(x, y) { const r = new THREE.Raycaster(); r.setFromCamera({ x: x / innerWidth * 2 - 1, y: -y / innerHeight * 2 + 1 }, camera); return r; }
+  // point in polygon (screen pixels)
+  function inPoly(x, y, poly) {
+    let c = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; }
+    return c;
+  }
+  const scrOf = p => { pv2.set(p.x, p.y, p.z).project(camera); return [(pv2.x + 1) / 2 * innerWidth, (1 - pv2.y) / 2 * innerHeight]; };
+  /* A closed loop drawn on a body punches a hole straight through it, along the view.
+     Any limb the loop covers right across is cut off on both sides of the hole (and the bit in between is gone). */
+  function punchHole(poly) {
+    const skins = guys.map(g => g.skin);
+    const hitsIn = poly.map(([x, y]) => { const h = rayAt(x, y).intersectObjects(skins, false)[0]; return h && h.object.userData.guy; });
+    const counts = new Map(); for (const g of hitsIn) if (g) counts.set(g, (counts.get(g) || 0) + 1);
+    let g = null, best = 0; for (const [k, c] of counts) if (c > best) { best = c; g = k; }
+    if (!g) return false;
+    // limbs the loop covers from edge to edge somewhere along their length
+    const cuts = [];
+    for (const b of g.bodies()) {
+      if (b.ghost || b.shapes.length < 2 || !/^(ua|la|ul|ll|hand|foot)/.test(b.part.n)) continue;
+      const A = new CANNON.Vec3(), Bp = new CANNON.Vec3(); b.pointToWorldFrame(b.shapeOffsets[0], A); b.pointToWorldFrame(b.shapeOffsets[b.shapes.length - 1], Bp);
+      const a3 = new THREE.Vector3(A.x, A.y, A.z), b3 = new THREE.Vector3(Bp.x, Bp.y, Bp.z), r = b.shapes[0].radius;
+      const sa = scrOf(a3), sb = scrOf(b3), ax = sb[0] - sa[0], ay = sb[1] - sa[1], al = Math.hypot(ax, ay) || 1, px = -ay / al, py = ax / al;
+      camR.set(1, 0, 0).applyQuaternion(camera.quaternion); const rr = Math.abs(scrOf(a3.clone().addScaledVector(camR, r))[0] - sa[0]) * .85;
+      let t0 = -1, t1 = -1;
+      for (let k = 0; k <= 40; k++) {
+        const t = k / 40, cx = sa[0] + ax * t, cy = sa[1] + ay * t;
+        const full = inPoly(cx, cy, poly) && inPoly(cx + px * rr, cy + py * rr, poly) && inPoly(cx - px * rr, cy - py * rr, poly);
+        if (full) { if (t0 < 0) t0 = t; t1 = t; } else if (t0 >= 0) break;
+      }
+      if (t0 < 0) continue;
+      cuts.push({ b, a3, b3, t0: Math.max(0, t0 - .03), t1: Math.min(1, t1 + .03) });
+    }
+    for (const c of cuts) {
+      const axis = c.b3.clone().sub(c.a3).normalize(), P0 = c.a3.clone().lerp(c.b3, c.t0), P1 = c.a3.clone().lerp(c.b3, c.t1), mid = c.a3.clone().lerp(c.b3, (c.t0 + c.t1) / 2);
+      if (c.t0 > .02) g.cut(P0, axis, { force: .2, only: new Set(g.bodies().filter(x => x === c.b || x.part === c.b.part)) });
+      if (c.t1 < .98) g.cut(P1, axis, { force: .2, only: new Set(g.bodies().filter(x => x.part === c.b.part)) });
+      // the bit between the two cuts was inside the hole
+      const nb = g.near(mid); if (nb && nb.body.part === c.b.part) g.ghost(nb.body);
+    }
+    camera.updateMatrixWorld();
+    const r = g.hole(poly, camera, innerWidth, innerHeight);
+    if (r) { sel = g; follow = true; shakeK = .04; }
+    return !!r;
+  }
+  function closedLoop(R) {
+    if (R.length < 12) return null;
+    const a = R[0], z = R[R.length - 1];
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const p of R) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+    const size = Math.hypot(x1 - x0, y1 - y0);
+    // closes on itself: ends near where it started (or crosses back over its start)
+    let close = Math.hypot(z[0] - a[0], z[1] - a[1]) < Math.max(30, size * .3), cut = R.length;
+    if (!close) for (let i = R.length - 1; i > R.length * .6; i--) if (Math.hypot(R[i][0] - a[0], R[i][1] - a[1]) < 14) { close = true; cut = i + 1; break; }
+    if (!close) return null;
+    const poly = R.slice(0, cut).map(p => [p[0], p[1]]);
+    let area = 0; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) area += (poly[j][0] + poly[i][0]) * (poly[j][1] - poly[i][1]);
+    area = Math.abs(area) / 2;
+    return area > 250 && area > size * size * .12 ? poly : null;
+  }
   function swipe(pts) {
     if (pts.length < 2) return 0;
+    { // a closed loop on a body: a hole through him
+      const R0 = []; for (let i = 0; i < pts.length; i++) { const a = R0[R0.length - 1], b = pts[i]; if (!a || Math.hypot(b[0] - a[0], b[1] - a[1]) >= 4) R0.push(b); }
+      const poly = closedLoop(R0);
+      if (poly) {
+        const skins = guys.map(g => g.skin);
+        const on = poly.filter((p, i) => i % 2 === 0).map(([x, y]) => rayAt(x, y).intersectObjects(skins, false)[0]);
+        if (on.filter(Boolean).length >= on.length * .8 && punchHole(poly)) return 1;
+      }
+    }
     // resample the stroke evenly (so a curve is followed, not straightened)
     const R = [pts[0]];
     for (let i = 1; i < pts.length; i++) {
@@ -418,6 +485,7 @@
   const hpEl = $('hp'), stEl = $('state');
   let lastLabel = '';
   function frame(dt) {
+    slicerFrame.n++;
     const t0 = performance.now();
     timeScale += ((slow ? .2 : 1) - timeScale) * Math.min(1, dt * 6);
     const sdt = dt * timeScale;
@@ -446,7 +514,7 @@
     frameMs = frameMs * .9 + (performance.now() - t0) * .1;
   }
   window.__malform = {
-    ready: false, blood, camera, act, setTool, PH, CFG, spawn, swipe, shootRay, gore, scene,
+    ready: false, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, shootRay, gore, scene,
     get vr() { return vr; },
     get sel() { return sel; }, set sel(g) { sel = g; },
     advance(seconds) { for (let t = 0; t < seconds - 1e-9; t += 1 / 60) frame(1 / 60); },
