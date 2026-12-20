@@ -327,6 +327,7 @@ function makePlayer(o) {
     for (const w of ITEMS.slice()) removeItem(w);
     gun.chamber = 1; gun.mag = 17;
   };
+  P.heal = () => revive();
   P.ANCH = ANCH; P.ITEMS = ITEMS; P.BANDS = BANDS; P.body = body;
   return P;
 }

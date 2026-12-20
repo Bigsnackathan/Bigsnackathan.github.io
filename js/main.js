@@ -60,7 +60,7 @@
   }
   }
 
-  const sfx = makeAudio({ outdoor: FARM, v: '0.12.0' });
+  const sfx = makeAudio({ outdoor: FARM, v: '0.13.0' });
   const PH = makePhysics(scene, ROOM, MAP);
   const farm = FARM ? buildFarm(scene, PH, renderer) : null;
   if (FARM) {
@@ -532,6 +532,24 @@
   const vr = makeVR({ renderer, scene, camera, ROOM, PH, sfx, blood, gore, guys: () => guys, shootRay, gashWorld, reset: () => reset(), slow: () => toggleSlow(), sun });
   const player = makePlayer({ scene, camera, sfx, blood, gore, PH, R: vr, gun: vr.gun, knife: vr.knife, guys: () => guys });
   vr.player = player;
+  // the VR menu (left controller's menu button)
+  const menu = makeMenu({
+    R: vr, camera, scene, sfx, version: '0.13', map: MAP, player, mic,
+    switchMap: id => {
+      try { localStorage.setItem('malform.map', id); sessionStorage.setItem('malform.resumeVR', '1'); } catch (e) {}
+      const u = new URL(location.href); u.searchParams.set('map', id);
+      const go = () => location.replace(u.toString());
+      const s = renderer.xr.getSession && renderer.xr.getSession();
+      if (s) s.end().then(go, go); else go();
+    },
+    isSlow: () => slow, toggleSlow: () => toggleSlow(),
+    isMuted: () => $('mute').classList.contains('on'), toggleMute: () => mute(),
+    toggleMic: async () => { if (mic.on) mic.stop(); else await mic.start(); micShow(); menu.draw(); },
+    resetDummies: () => reset(),
+    resetAll: () => { reset(); player.reset(); vr.restock(); },
+    heal: () => player.heal(), restock: () => vr.restock(),
+  });
+  vr.menu = menu;
 
   /* ---------- settings panel ---------- */
   const SL = [
@@ -684,7 +702,7 @@
     frameMs = frameMs * .9 + (performance.now() - t0) * .1;
   }
   window.__malform = {
-    ready: false, player, threatAt: null, reset: () => reset(), mic, MAP, farm, renderer, sfx, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, gashWorld, shootRay, gore, scene,
+    ready: false, player, menu, threatAt: null, reset: () => reset(), mic, MAP, farm, renderer, sfx, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, gashWorld, shootRay, gore, scene,
     get vr() { return vr; },
     get sel() { return sel; }, set sel(g) { sel = g; },
     advance(seconds) { for (let t = 0; t < seconds - 1e-9; t += 1 / 60) frame(1 / 60); },

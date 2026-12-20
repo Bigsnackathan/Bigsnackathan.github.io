@@ -155,42 +155,99 @@ function makeVR(o) {
     g.visible = false; scene.add(g);
     return { g, fingers: H.fingers.map(f => f.map(j => ({ j }))), thumb: H.thumb, tips: H.tips, mesh: H.mesh, side, curl: 0 };
   }
-  // fingers curl around the handle; a pointing index finger rests on a trigger instead
-  const setFinger = (h, i, c) => { const f = h.fingers[i]; f[0].j.rotation.y = h.side * FING[i].spread * (1 - .8 * Math.max(0, c)); f.forEach((s, k) => s.j.rotation.x = -c * [1.2, 1.35, .95][k]); };
-  const setThumb = (h, c) => { const [t0, t1, t2] = h.thumb; t0.rotation.set(-c * .2, 0, 0); t1.rotation.x = -.1 - c * .4; t2.rotation.x = -.1 - c * .5; };
-  /* fingers: each one closes toward the grip you are squeezing, but physically: it stops where it meets something
-     (a dummy's arm, the table, a wall), so it wraps round what it holds or rests on what it touches; pressed flat on a
-     surface, fingers bend back a little instead of going through. solid(p, r) answers "is there something here". */
-  const FPTS = [];
-  function fingerHits(h, i, c, solid) {
-    if (i < 4) setFinger(h, i, c); else setThumb(h, c);
-    const chain = i < 4 ? h.fingers[i].map(x => x.j) : h.thumb;
-    chain[0].updateMatrixWorld(true);
-    const tip = h.tips[i].getWorldPosition(tv), r = i < 4 ? FING[i].r * .8 : .008;
-    if (solid(tip, r)) return true;
-    return solid(chain[2].getWorldPosition(tv), r * 1.05);
+  /* ---------- fingers: procedural, physical joints ----------
+     Every joint is a real joint with its own range, driven by a spring toward where your grip wants it, with momentum:
+       knuckle (MCP): bends 0..95deg, bends back up to 30deg, and swings side to side (2 axes)
+       middle (PIP): 0..110deg, barely bends back; end (DIP): 0..80deg, bends back ~15deg
+       thumb: a saddle joint at the base (2 axes), then two hinges
+     Nothing is animated: fingers lag and flop when the hand moves fast, and wherever a finger meets something it is pushed
+     out along whatever way is free (back, sideways, curled), through every joint above that point at once, within each
+     joint's range. So they wrap round an arm, splay on a table, bend back when you press on a wall. solid(p, r) is the world. */
+  // per finger: DOFs [bone index, axis, sign, lo, hi, grip target scale]; flex is stored positive = curl
+  const FDOF = [[0, 'x', 1.2, -.52, 1.66], [0, 'y', 0, -.38, .38], [1, 'x', 1.35, -.09, 1.92], [2, 'x', .95, -.26, 1.4]];
+  const TDOF = [[0, 'x', .2, -.45, .95], [0, 'y', 0, -.5, .55], [1, 'x', .4, -.3, 1.05], [2, 'x', .5, -.4, 1.25]];
+  function fingerState(h) {
+    if (h.fj) return h.fj;
+    h.fj = [0, 1, 2, 3, 4].map(i => (i < 4 ? FDOF : TDOF).map(d => ({ b: d[0], ax: d[1], g: d[2], lo: d[3], hi: d[4], a: 0, w: 0 })));
+    h.fc = [0, 0, 0, 0, 0]; h.touch = [0, 0, 0, 0, 0]; h.pv = null; h.vv = new V3(); h.acc = new V3();
+    return h.fj;
   }
-  function solveFinger(h, i, want, dt, solid) {
-    const prev = h.fc[i];
-    let c = prev + THREE.MathUtils.clamp(want - prev, -dt * 9, dt * 9);
-    if (c > prev && fingerHits(h, i, c, solid)) {   // closing onto something: find where it touches
-      let lo = prev, hi = c;
-      if (fingerHits(h, i, lo, solid)) hi = lo; else for (let k = 0; k < 5; k++) { const m = (lo + hi) / 2; if (fingerHits(h, i, m, solid)) hi = m; else lo = m; }
-      c = lo; h.touch[i] = 1;
-    } else h.touch[i] = Math.max(0, h.touch[i] - dt * 4);
-    // already in something (it moved into the finger, or the palm is pressed on it): open / bend back until clear
-    for (let k = 0; k < 6 && c > -.35 && fingerHits(h, i, c, solid); k++) c -= .08;
-    h.fc[i] = c;
-    if (i < 4) setFinger(h, i, c); else setThumb(h, c);
+  const chainOf = (h, i) => i < 4 ? h.fingers[i].map(x => x.j) : h.thumb;
+  function applyFinger(h, i) {
+    const J = h.fj[i], c = chainOf(h, i);
+    if (i < 4) {
+      c[0].rotation.set(-J[0].a, h.side * FING[i].spread + J[1].a, 0);
+      c[1].rotation.x = -J[2].a; c[2].rotation.x = -J[3].a;
+    } else {
+      c[0].rotation.set(-J[0].a, J[1].a * h.side, 0);
+      c[1].rotation.x = -.1 - J[2].a; c[2].rotation.x = -.1 - J[3].a;
+    }
+  }
+  // points on a finger that can touch things: middle joint, end joint, tip
+  function contactPts(h, i) { const c = chainOf(h, i); return [[c[1], .9], [c[2], 1], [h.tips[i], .85]]; }
+  const DIRS = []; for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) if (x || y || z) DIRS.push(new V3(x, y, z).normalize());
+  const pw = new V3(), pv2 = new V3(), nrm = new V3();
+  function pushOut(h, i, solid) {
+    const J = h.fj[i], c = chainOf(h, i), R0 = i < 4 ? FING[i].r : .0095;
+    let hit = false;
+    for (let it = 0; it < 4; it++) {
+      c[0].updateMatrixWorld(true);
+      let any = false;
+      for (const [o, k] of contactPts(h, i)) {
+        const r = R0 * k; o.getWorldPosition(pw);
+        if (!solid(pw, r)) continue;
+        any = hit = true;
+        // which way is out? the average of the free directions around it
+        nrm.set(0, 0, 0);
+        let st = r * 1.6;
+        for (let g = 0; g < 3 && nrm.lengthSq() < 1e-6; g++, st *= 2.2) for (const d of DIRS) if (!solid(pv2.copy(pw).addScaledVector(d, st), r)) nrm.add(d);   // look further if it's deep in
+        if (nrm.lengthSq() < 1e-6) nrm.set(0, 1, 0).applyQuaternion(h.g.children[0].getWorldQuaternion(new Q4()));   // buried: out the back of the hand
+        nrm.normalize().multiplyScalar(Math.min(st * .5, .012));
+        // move it out through every joint above it (Jacobian transpose, measured by nudging each joint)
+        const base = pw.clone();
+        for (const d of J) {
+          const a0 = d.a; d.a = a0 + .02; applyFinger(h, i); c[0].updateMatrixWorld(true);
+          const col = o.getWorldPosition(pv2).sub(base).divideScalar(.02); d.a = a0;
+          const l2 = col.lengthSq(); if (l2 < 1e-8) continue;
+          const da = THREE.MathUtils.clamp(col.dot(nrm) / (l2 + 1e-5), -.25, .25);
+          d.a = THREE.MathUtils.clamp(a0 + da, d.lo, d.hi);
+          if (Math.sign(d.w) !== Math.sign(da)) d.w *= .2;   // it was moving into it: stopped
+        }
+        applyFinger(h, i);
+        break;
+      }
+      if (!any) break;
+    }
+    return hit;
   }
   function pose(h, curl, point, trig, solid, dt) {
+    const F = fingerState(h);
     h.curl += (curl - h.curl) * .4;
-    h.fc = h.fc || [0, 0, 0, 0, 0]; h.touch = h.touch || [0, 0, 0, 0, 0];
+    // the hand's acceleration in its own frame: fingers are flung by it
+    const p = h.g.position;
+    if (h.pv && dt > 1e-4) { const v = p.clone().sub(h.pv).divideScalar(dt); h.acc.lerp(v.clone().sub(h.vv).divideScalar(dt), .5); h.vv.copy(v); }
+    h.pv = (h.pv || new V3()).copy(p);
+    const aL = h.acc.clone().clampLength(0, 80).applyQuaternion(h.g.children[0].getWorldQuaternion(new Q4()).invert());
     if (solid) h.g.updateMatrixWorld(true);
+    const n = 2, sdt = Math.min(dt, .05) / n;
     for (let i = 0; i < 5; i++) {
-      const want = i === 0 && point ? .3 + .45 * (trig || 0) : h.curl;
-      if (solid) solveFinger(h, i, want, dt, solid);
-      else { h.fc[i] = want; if (i < 4) setFinger(h, i, want); else setThumb(h, want); }
+      const J = F[i], want = i === 0 && point ? .3 + .45 * (trig || 0) : h.curl;
+      const tight = .45 + 1.6 * Math.max(0, want);   // a closing hand is a stiff hand
+      const k = 300 * tight, d = 2 * Math.sqrt(k) * .75;
+      for (let s = 0; s < n; s++) for (let j = 0; j < J.length; j++) {
+        const q = J[j];
+        let t = q.g * want;
+        if (q.ax === 'y') t = i < 4 ? -h.side * FING[i].spread * .8 * Math.max(0, want) : -.35 * Math.max(0, want);   // fingers close together, thumb comes across
+        let acc = k * (t - q.a) - d * q.w;
+        const lever = [1, .8, .7, .5][j] / tight;
+        acc += q.ax === 'x' ? aL.y * 2 * lever : aL.x * 1.3 * lever;   // inertia
+        q.w += acc * sdt; q.a += q.w * sdt;
+        if (q.a < q.lo) { q.a = q.lo; q.w = Math.max(0, q.w); } else if (q.a > q.hi) { q.a = q.hi; q.w = Math.min(0, q.w); }
+      }
+      applyFinger(h, i);
+      const t = solid ? pushOut(h, i, solid) : false;
+      h.touch[i] = t ? 1 : Math.max(0, h.touch[i] - dt * 4);
+      h.fc[i] = i < 4 ? (J[0].a + J[2].a + J[3].a) / 3.5 : (J[0].a + J[2].a + J[3].a) / 1.1;
     }
   }
 
@@ -334,7 +391,7 @@ function makeVR(o) {
   for (const w of WEAP) w.g.visible = false;
 
   /* ---------- input ---------- */
-  function newState() { return { pos: new V3(), quat: new Q4(), squeeze: 0, trigger: 0, a: false, b: false, stick: [0, 0], ok: false }; }
+  function newState() { return { pos: new V3(), quat: new Q4(), squeeze: 0, trigger: 0, a: false, b: false, menu: false, stick: [0, 0], ok: false }; }
   const ctrls = [0, 1].map(i => {
     const grip = renderer.xr.getControllerGrip(i), c = { grip, side: null, gp: null, state: newState(), prev: {} };
     rig.add(grip);
@@ -354,6 +411,8 @@ function makeVR(o) {
         const bt = gp.buttons;
         s.trigger = bt[0] ? bt[0].value : 0; s.squeeze = bt[1] ? bt[1].value : 0;
         s.a = !!(bt[4] && bt[4].pressed); s.b = !!(bt[5] && bt[5].pressed);
+        // the menu button: whatever extra button the browser reports (some expose the left menu button), or a click of the left stick
+        s.menu = c.side === 'left' && bt.some((x, k) => x && x.pressed && (k === 3 || k > 5));
         s.stick = [gp.axes[2] || 0, gp.axes[3] || 0];
       }
       h.gp = gp;
@@ -364,6 +423,14 @@ function makeVR(o) {
   /* ---------- session ---------- */
   let saved = null;
   if (navigator.xr && navigator.xr.isSessionSupported) navigator.xr.isSessionSupported('immersive-vr').then(ok => { if (ok) btn.hidden = false; }).catch(() => {});
+  // just switched maps from the VR menu: go straight back in if the browser allows it, otherwise make the button obvious
+  try {
+    if (sessionStorage.getItem('malform.resumeVR')) {
+      sessionStorage.removeItem('malform.resumeVR');
+      btn.classList.add('pulse'); btn.textContent = 'ENTER VR';
+      if (navigator.xr && navigator.xr.addEventListener) navigator.xr.addEventListener('sessiongranted', () => btn.onclick());
+    }
+  } catch (e) {}
   btn.onclick = async () => {
     if (R.presenting) { renderer.xr.getSession() && renderer.xr.getSession().end(); return; }
     try {
@@ -419,7 +486,7 @@ function makeVR(o) {
     gun: { p: new V3(0, -.014, .02), q: new Q4().setFromEuler(new THREE.Euler(-Math.PI / 2 + .6, 0, 0)) },   // grip rod is raked ~40deg, so pitch the barrel up to level; handle sits in the closed fingers
     knife: { p: new V3(0, -.004, .028), q: new Q4().setFromEuler(new THREE.Euler(-.3, 0, Math.PI / 2)) },
   };
-  R.HOLD = HOLD;
+  R.HOLD = HOLD; R.fingerPose = (h, curl, solid, dt) => pose(h, curl, false, 0, solid, dt);
   /* ---------- physical hands (Beyond Sandbox style) ----------
      Each hand is a physics body that chases the controller by velocity: walls, floors, tables and bodies stop it and
      get pushed by it. What you see (and what it holds) is that body, not the raw controller. If it gets left too far
@@ -452,7 +519,9 @@ function makeVR(o) {
   function driveHand(h, dt, sdt) {
     addTable();
     const b = handBody(h), s = h.st;
-    const k = sdt > 1e-4 ? sdt : dt;
+    // the physics advances in fixed steps; in slow motion most frames have none. Velocities are set for one fixed step,
+    // and on frames without a step the hand you see keeps up with the controller (it's your hand: it isn't slowed)
+    const k = 1 / CFG.hz, stepped = PH.world.stepnumber !== h.lastStep; h.lastStep = PH.world.stepnumber;
     const dx = s.pos.x - b.position.x, dy = s.pos.y - b.position.y, dz = s.pos.z - b.position.z, d = Math.hypot(dx, dy, dz);
     if (d > .35 || R.jumpHands) {   // left behind: back to the controller
       b.position.set(s.pos.x, s.pos.y, s.pos.z); b.quaternion.set(s.quat.x, s.quat.y, s.quat.z, s.quat.w); b.velocity.set(0, 0, 0); b.angularVelocity.set(0, 0, 0);
@@ -480,6 +549,7 @@ function makeVR(o) {
     b.collisionResponse = !h.grabbed && !(h.holding && h.holding.stuck) && h.ghostT <= 0;
     // the hand you see is the physical one
     h.g.position.set(b.position.x, b.position.y, b.position.z); h.g.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+    if (!stepped && sdt < dt * .9 && !makeSolid(h)(s.pos, .03)) { h.g.position.copy(s.pos); h.g.quaternion.copy(s.quat); b.position.set(s.pos.x, s.pos.y, s.pos.z); b.quaternion.set(s.quat.x, s.quat.y, s.quat.z, s.quat.w); }
     h.lag = d;
     // the hand bats gibs and brass about as it moves through them
     if (h.vel.lengthSq() > .16 && !h.holding) o.gore.poke(h.g.position, h.vel, .07);
@@ -579,6 +649,7 @@ function makeVR(o) {
       // buttons
       if (pressed(h, 'a')) { if (h.holding === gun && R.player) R.player.magRelease(h); else summon(h.i === 1 ? gun : knife, h); }   // holding the gun: A drops the magazine
       if (h.i === 1 && pressed(h, 'b')) o.slow();
+      if (h.i === 0 && pressed(h, 'menu') && R.menu) R.menu.toggle();
       if (h.i === 0 && pressed(h, 'b')) { o.reset(); for (const w of WEAP) if (!w.held) home(w); R.player && R.player.reset(); }
     }
     // weapons
@@ -604,7 +675,7 @@ function makeVR(o) {
     // gun: trigger fires along the barrel
     if (gun.held) {
       const h = gun.held;
-      if (pressed(h, 'trigger') && gun.cool <= 0) {
+      if (pressed(h, 'trigger') && gun.cool <= 0 && !(R.menu && R.menu.open && h.i === 1)) {
         const at = gun.muzzle.getWorldPosition(new V3()), dir = new V3(0, 0, -1).applyQuaternion(gun.g.getWorldQuaternion(tq));
         if (R.player && !R.player.fire()) { gun.cool = .15; haptic(h, .15, 20); }   // click: empty
         else {
@@ -689,6 +760,15 @@ function makeVR(o) {
     }
     if (knife.bloody > 0) { knife.bloody -= dt * .02; knife.blade.material = knife.bloody > .05 ? bloodySteel : knife.bladeMat; }
     R.player && R.player.update(dt, sdt);
+    R.menu && R.menu.update(dt);
+  };
+  // pistol and knife back in their places on you (out of your hands, out of anyone)
+  R.restock = () => {
+    for (const w of WEAP) {
+      for (const h of R.hands) if (h.holding === w) h.holding = null;
+      if (w.stuck) { w.stuck.g.unstab(w.stuck.pin, null, true); w.stuck = null; } w.stuckIn = null;
+      w.held = null; w.free = false; w.holstered = true;
+    }
   };
   const bloodySteel = new THREE.MeshStandardMaterial({ color: 0x5a0a0e, metalness: .7, roughness: .25, side: THREE.DoubleSide, envMap: R.envT });
   function summon(w, h) { giveHand(h, w); w === gun ? sfx.rack() : sfx.draw(); }
