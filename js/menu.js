@@ -20,7 +20,7 @@ function makeMenu(o) {
     { id: 'room', name: 'TEST ROOM', desc: ['Concrete room, 7 x 7 m.', 'Crates, a table, bare walls.'] },
     { id: 'farm', name: 'FARMLAND', desc: ['Barn, two silos, spiral stair,', 'hay bales and a trough.'] },
   ];
-  const TABS = [['maps', 'MAPS'], ['game', 'GAME'], ['player', 'PLAYER'], ['controls', 'CONTROLS']];
+  const TABS = [['maps', 'MAPS'], ['game', 'GAME'], ['sandbox', 'SANDBOX'], ['player', 'PLAYER'], ['controls', 'CONTROLS']];
   let buttons = [], confirm = null;
 
   /* ---------- drawing ---------- */
@@ -48,7 +48,7 @@ function makeMenu(o) {
     btn('close', W - 96, 20, 70, 56, 'X', { act: () => M.toggle(false), size: 30 });
     c.fillStyle = C.line; c.fillRect(24, 92, W - 48, 2);
     // tabs
-    TABS.forEach(([id, label], i) => btn('tab_' + id, 24, 112 + i * 88, 230, 74, label, { on: M.tab === id, act: () => { M.tab = id; confirm = null; } }));
+    TABS.forEach(([id, label], i) => btn('tab_' + id, 24, 110 + i * 102, 230, 86, label, { on: M.tab === id, act: () => { M.tab = id; confirm = null; } }));
     c.fillStyle = C.line; c.fillRect(268, 112, 2, H - 136);
     const X = 290;
     if (M.tab === 'maps') {
@@ -70,6 +70,16 @@ function makeMenu(o) {
       btn('resetDummies', X, 446, 340, 64, 'RESET DUMMIES', { act: o.resetDummies });
       btn('resetAll', X + 360, 446, 340, 64, 'RESET EVERYTHING', { act: o.resetAll });
       text('Reset everything also refills your kit and heals you.', X, 548, 18, C.dim);
+    } else if (M.tab === 'sandbox') {
+      const S = o.sandbox();
+      text('SANDBOX', X, 146, 30, C.text, 'left', 700); text('What the spawn gun makes (A on the spawn gun cycles it):', X, 178, 18, C.dim);
+      S.KINDS.forEach((k, i) => btn('kind_' + k, X + (i % 3) * 236, 196 + Math.floor(i / 3) * 76, 222, 62, k.toUpperCase(), { on: S.kind === k, act: () => { S.set(k); } }));
+      c.fillStyle = C.line; c.fillRect(X, 362, 700, 2);
+      btn('hand_spawner', X, 384, 340, 64, 'SPAWN GUN TO HAND', { act: () => o.toHand('spawner') });
+      btn('hand_stake', X + 360, 384, 340, 64, 'STAKE LAUNCHER', { act: () => o.toHand('stake') });
+      btn('undo', X, 468, 340, 64, 'UNDO  (' + S.made.length + ')', { act: S.undo });
+      btn('clearSpawned', X + 360, 468, 340, 64, 'CLEAR ALL SPAWNED', { act: S.clear });
+      text('Stakes nail people to walls. Clear removes stakes too.', X, 570, 18, C.dim);
     } else if (M.tab === 'player') {
       const P = o.player;
       text('PLAYER', X, 146, 30, C.text, 'left', 700);
@@ -88,7 +98,7 @@ function makeMenu(o) {
       text('CONTROLS', X, 146, 30, C.text, 'left', 700);
       const rows = [
         ['Left stick', 'walk'], ['Right stick', 'snap turn'], ['Grip', 'grab / hold / let go'], ['Trigger', 'fire the pistol'],
-        ['A (holding gun)', 'drop the magazine'], ['A / X', 'pistol / knife to hand'], ['B', 'slow motion'], ['Y', 'reset the dummies'], ['Menu / L stick click', 'this menu'],
+        ['A (holding gun)', 'drop the magazine'], ['A (spawn gun)', 'next thing to spawn'], ['A / X', 'pistol / knife to hand'], ['B', 'slow motion'], ['Y', 'reset the dummies'], ['Menu / L stick click', 'this menu'],
       ];
       rows.forEach(([k, v], i) => { text(k, X, 190 + i * 44, 22, C.text, 'left', 600); text(v, X + 300, 190 + i * 44, 22, C.dim); });
     }

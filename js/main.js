@@ -60,7 +60,7 @@
   }
   }
 
-  const sfx = makeAudio({ outdoor: FARM, v: '0.13.0' });
+  const sfx = makeAudio({ outdoor: FARM, v: '0.14.0' });
   const PH = makePhysics(scene, ROOM, MAP);
   const farm = FARM ? buildFarm(scene, PH, renderer) : null;
   if (FARM) {
@@ -127,7 +127,7 @@
   /* ---------- characters ---------- */
   // spawn points on plain level floor, well clear of the ice, the mat, the ramp, the crate and the bench
   const SPAWN = FARM ? farm.spawn : [{ x: 0, z: .2, h: 0 }, { x: -1.3, z: .3, h: .5 }, { x: 1.4, z: .2, h: -.5 }, { x: .9, z: -1.3, h: 2.6 }, { x: -1.6, z: -1.0, h: 2.0 }];
-  function makeOne(i) {
+  function makeOne(i, sp) {
     const model = THREE.SkeletonUtils.clone(gltfScene), meshes = [];
     let skin = null;
     model.traverse(o => {
@@ -160,7 +160,7 @@
     skin.userData.olFront = true; for (const o of subs) o.userData.olFront = true;
     const sb = makeSkinBlood(skin, blood);
     let g;
-    g = makeGuy(model, scene, blood, sb, sfx, ROOM, PH, SPAWN[i % SPAWN.length], { slicer, gore, skin, subs: subSlicers, reveal: () => showLayer() });
+    g = makeGuy(model, scene, blood, sb, sfx, ROOM, PH, sp || SPAWN[i % SPAWN.length], { slicer, gore, skin, subs: subSlicers, reveal: () => showLayer() });
     Object.assign(g, { skin, meshes, skinBlood: sb, idx: i, slicer, stencil });
     skin.userData.guy = g;
     return g;
@@ -170,6 +170,21 @@
     guys = []; for (let i = 0; i < n; i++) guys.push(makeOne(i));
     sel = guys[0]; blood.clear(); showLayer();
     window.__malform.guys = guys; window.__malform.guy = sel;
+  }
+
+  // one more man, standing at x,z facing h (the spawn gun); and taking one away again
+  function addGuy(x, z, h) {
+    if (!gltfScene || guys.length >= 12) return null;
+    const g = makeOne(guys.length, { x, z, h });
+    guys.push(g); window.__malform.guys = guys;
+    outliner.sync();
+    return g;
+  }
+  function removeGuy(g) {
+    const i = guys.indexOf(g); if (i < 0) return;
+    stakes.release(g); g.dispose(); scene.remove(g.model); guys.splice(i, 1);
+    if (sel === g) sel = guys[0] || null;
+    window.__malform.guys = guys;
   }
 
   /* ---------- loading + title ---------- */
@@ -259,7 +274,14 @@
     const m = document.createElement('div'); m.className = 'hm ' + cls; m.style.left = x + 'px'; m.style.top = y + 'px';
     document.body.appendChild(m); setTimeout(() => m.remove(), 400);
   }
+  function nextSpawn() { sandbox.set(sandbox.next()); $('spawnBtn').textContent = 'SPAWN: ' + sandbox.kind.toUpperCase(); }
   function act(x, y) {
+    if (tool === 'stake' || tool === 'spawn') {
+      const r = rayAt(x, y), d = r.ray.direction.clone();
+      if (tool === 'stake') { stakes.fire(camera.position.clone().add(new THREE.Vector3(0, -.15, 0)).addScaledVector(d, .3), d); sfx.thud(1); sfx.rack(); shakeK = .03; }
+      else { const p = sandbox.aim(camera.position.clone(), d); if (p) sandbox.spawnAt(p, camera.position); else marker(x, y, 'miss'); }
+      return null;
+    }
     if (!guys.length || tool === 'drag') return null;
     const hits = pick(x, y), h = hits[0];
     if (tool === 'shoot') {
@@ -496,7 +518,8 @@
     el.dataset.tool = t;
   }
   for (const b of document.querySelectorAll('[data-tool]')) b.onclick = () => setTool(b.dataset.tool);
-  const reset = () => { for (const g of guys) g.reset(); blood.clear(); gore.clear(); };
+  $('spawnBtn').onclick = () => { if (tool === 'spawn') nextSpawn(); setTool('spawn'); };   // tap again for the next thing
+  const reset = () => { stakes.clear(); for (const g of guys) g.reset(); blood.clear(); gore.clear(); };
   const toggleSlow = () => { slow = !slow; $('slow').classList.toggle('on', slow); };
   const nextLayer = () => { layer = (layer + 1) % layers.length; showLayer(); };
   const mute = () => { sfx.init(); $('mute').classList.toggle('on', sfx.toggle()); };
@@ -520,7 +543,7 @@
     if (e.repeat || e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
     if (k === 'r') reset(); else if (k === 't') toggleSlow(); else if (k === 'x') nextLayer(); else if (k === 'm') mute();
-    else if (k === '1') setTool('shoot'); else if (k === '2') setTool('punch'); else if (k === '3') setTool('slice'); else if (k === '4') setTool('drag');
+    else if (k === '1') setTool('shoot'); else if (k === '2') setTool('punch'); else if (k === '3') setTool('slice'); else if (k === '4') setTool('drag'); else if (k === '5') setTool('stake'); else if (k === '6') { if (tool === 'spawn') nextSpawn(); setTool('spawn'); }
     else if (k === '`' || k === 'f') togglePanel(); else if (k === 'g') { dbgOn = !dbgOn; $('dbgOn').checked = dbgOn; }
   });
   addEventListener('resize', () => {
@@ -532,9 +555,40 @@
   const vr = makeVR({ renderer, scene, camera, ROOM, PH, sfx, blood, gore, guys: () => guys, shootRay, gashWorld, reset: () => reset(), slow: () => toggleSlow(), sun });
   const player = makePlayer({ scene, camera, sfx, blood, gore, PH, R: vr, gun: vr.gun, knife: vr.knife, guys: () => guys });
   vr.player = player;
+  // the sandbox: stakes, props, and the spawn gun's list
+  const props = makeProps(scene, PH, sfx);
+  const stakes = makeStakes({ scene, PH, sfx, blood, guys: () => guys });
+  const sandbox = (() => {
+    const KINDS = ['dummy', 'crate', 'barrel', 'plank', 'block'], made = [];
+    const S = { KINDS, kind: 'dummy', made };
+    S.next = () => (S.kind = KINDS[(KINDS.indexOf(S.kind) + 1) % KINDS.length]);
+    S.set = k => { S.kind = k; vr.spawner.label(k); };
+    // where a ray from the spawn gun meets something to stand things on (the floor, a table, a roof)
+    S.aim = (o0, dir) => {
+      const r = new CANNON.RaycastResult(), to = o0.clone().addScaledVector(dir, 30);
+      PH.world.raycastClosest(new CANNON.Vec3(o0.x, o0.y, o0.z), new CANNON.Vec3(to.x, to.y, to.z), { skipBackfaces: true, collisionFilterMask: 1 }, r);
+      if (!r.hasHit) return null;
+      const p = new THREE.Vector3(r.hitPointWorld.x, r.hitPointWorld.y, r.hitPointWorld.z);
+      if (r.hitNormalWorld.y < .6) p.addScaledVector(dir, -.4);   // a wall: in front of it
+      p.y = PH.groundY(p.x, p.z, p.y + .05);
+      return p;
+    };
+    S.spawnAt = (p, from) => {
+      const face = Math.atan2(from.x - p.x, from.z - p.z);
+      let it = null;
+      if (S.kind === 'dummy') { const g = addGuy(p.x, p.z, face); if (g) it = { guy: g }; }
+      else { const pr = props.spawn(S.kind, p, face + Math.PI / 2); if (pr) it = { prop: pr }; }
+      if (it) { made.push(it); sfx.clink(.5); sfx.thud(.4); outliner.sync(); }
+      return it;
+    };
+    S.undo = () => { const it = made.pop(); if (!it) return; if (it.guy) removeGuy(it.guy); else props.remove(it.prop); };
+    S.clear = () => { while (made.length) S.undo(); stakes.clear(); };
+    return S;
+  })();
+  vr.sandbox = sandbox; vr.stakes = stakes;
   // the VR menu (left controller's menu button)
   const menu = makeMenu({
-    R: vr, camera, scene, sfx, version: '0.13', map: MAP, player, mic,
+    R: vr, camera, scene, sfx, version: '0.14', map: MAP, player, mic,
     switchMap: id => {
       try { localStorage.setItem('malform.map', id); sessionStorage.setItem('malform.resumeVR', '1'); } catch (e) {}
       const u = new URL(location.href); u.searchParams.set('map', id);
@@ -548,6 +602,7 @@
     resetDummies: () => reset(),
     resetAll: () => { reset(); player.reset(); vr.restock(); },
     heal: () => player.heal(), restock: () => vr.restock(),
+    sandbox: () => sandbox, toHand: kind => vr.toHand(kind),
   });
   vr.menu = menu;
 
@@ -688,7 +743,7 @@
       hpEl.style.width = sel.health.toFixed(1) + '%';
       hpEl.parentNode.classList.toggle('low', sel.health < 35);
     }
-    blood.update(sdt); gore.update(sdt);
+    blood.update(sdt); gore.update(sdt); props.update(); stakes.update(sdt);
     if (vr.presenting) { vr.update(dt, sdt); frameMs = frameMs * .9 + (performance.now() - t0) * .1; return; }
     shakeK *= Math.exp(-dt * 14);
     shake.set(Math.random() - .5, Math.random() - .5, Math.random() - .5).multiplyScalar(shakeK);
@@ -702,7 +757,7 @@
     frameMs = frameMs * .9 + (performance.now() - t0) * .1;
   }
   window.__malform = {
-    ready: false, player, menu, threatAt: null, reset: () => reset(), mic, MAP, farm, renderer, sfx, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, gashWorld, shootRay, gore, scene,
+    ready: false, player, menu, sandbox, props, stakes, addGuy, removeGuy, threatAt: null, reset: () => reset(), mic, MAP, farm, renderer, sfx, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, gashWorld, shootRay, gore, scene,
     get vr() { return vr; },
     get sel() { return sel; }, set sel(g) { sel = g; },
     advance(seconds) { for (let t = 0; t < seconds - 1e-9; t += 1 / 60) frame(1 / 60); },

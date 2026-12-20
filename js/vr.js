@@ -367,7 +367,57 @@ function makeVR(o) {
     scene.add(g);
     return { kind: 'knife', g, blade, bladeMat, base, tip, held: null, v: new V3(), w: new V3(), cool: 0, lastTip: new V3(), home: new V3(.25, 1.02, 1.55), bloody: 0 };
   }
-  const gun = makeGun(), knife = makeKnife(), WEAP = [gun, knife];
+  /* ---------- sandbox tools: the stake launcher and the spawn gun (both held like the pistol: grip at the origin, muzzle -Z) ---------- */
+  function toolGrip(g, mat) {
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(.028, .11, .042), mat); grip.position.set(0, -.012, .012); grip.rotation.x = .33; g.add(grip);
+    const guard = new THREE.Mesh(new THREE.TorusGeometry(.022, .004, 6, 14, Math.PI), mat); guard.rotation.set(0, Math.PI / 2, 0); guard.position.set(0, .035, -.035); g.add(guard);
+    const trig = new THREE.Mesh(new THREE.BoxGeometry(.006, .02, .006), mat); trig.position.set(0, .032, -.03); g.add(trig);
+  }
+  function makeStakeLauncher() {
+    const g = new THREE.Group();
+    const olive = new THREE.MeshStandardMaterial({ color: 0x3f4632, roughness: .7 }), dark = new THREE.MeshStandardMaterial({ color: 0x1d1e20, roughness: .55 });
+    const steel = new THREE.MeshStandardMaterial({ color: 0x8a8d92, roughness: .3, metalness: .9 });
+    toolGrip(g, dark);
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(.026, .026, .52, 16), olive); tube.rotation.x = Math.PI / 2; tube.position.set(0, .07, -.19); g.add(tube);
+    for (const z of [-.43, .06]) { const r = new THREE.Mesh(new THREE.CylinderGeometry(.031, .031, .03, 16), steel); r.rotation.x = Math.PI / 2; r.position.set(0, .07, z); g.add(r); }
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(.022, .022, .24, 14), steel); tank.rotation.x = Math.PI / 2; tank.position.set(0, .02, -.24); g.add(tank);   // the air
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(.022, 12, 8), steel); cap.position.set(0, .02, -.36); g.add(cap);
+    const gauge = new THREE.Mesh(new THREE.CylinderGeometry(.012, .012, .008, 14), new THREE.MeshStandardMaterial({ color: 0xe8e4d8, roughness: .5 })); gauge.rotation.z = Math.PI / 2; gauge.position.set(.024, .02, -.16); g.add(gauge);
+    const sight = new THREE.Mesh(new THREE.BoxGeometry(.004, .016, .02), dark); sight.position.set(0, .102, -.42); g.add(sight);
+    // the loaded stake: its point sticks out of the muzzle
+    const loaded = new THREE.Group();
+    const sh = new THREE.Mesh(new THREE.CylinderGeometry(.009, .009, .5, 8), steel); sh.rotation.x = Math.PI / 2; sh.position.set(0, .07, -.23); loaded.add(sh);
+    const tp = new THREE.Mesh(new THREE.ConeGeometry(.009, .05, 8), steel); tp.rotation.x = -Math.PI / 2; tp.position.set(0, .07, -.505); loaded.add(tp);
+    g.add(loaded);
+    const muzzle = new THREE.Object3D(); muzzle.position.set(0, .07, -.46); g.add(muzzle);
+    scene.add(g);
+    return { kind: 'stake', g, muzzle, loaded, held: null, v: new V3(), w: new V3(), cool: 0, kick: 0, home: new V3(0, 1.02, 1.66), homeY: Math.PI / 2 };
+  }
+  const SPAWN_COL = { dummy: '#e0b48a', crate: '#c9955a', barrel: '#c0452c', plank: '#b98c56', block: '#9a9890' };
+  function makeSpawner() {
+    const g = new THREE.Group();
+    const body = new THREE.MeshStandardMaterial({ color: 0xd9d6cf, roughness: .5 }), dark = new THREE.MeshStandardMaterial({ color: 0x232427, roughness: .5 });
+    const orange = new THREE.MeshStandardMaterial({ color: 0xe8642a, roughness: .45, emissive: 0x3a1000 });
+    toolGrip(g, dark);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(.05, .06, .19), body); box.position.set(0, .075, -.06); g.add(box);
+    const band = new THREE.Mesh(new THREE.BoxGeometry(.052, .012, .19), orange); band.position.set(0, .05, -.06); g.add(band);
+    const dish = new THREE.Mesh(new THREE.CylinderGeometry(.04, .028, .03, 20), dark); dish.rotation.x = Math.PI / 2; dish.position.set(0, .075, -.17); g.add(dish);
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(.03, 20), new THREE.MeshBasicMaterial({ color: 0x66e0ff })); lens.position.set(0, .075, -.186); lens.rotation.y = Math.PI; g.add(lens);
+    // a screen on top that names what it will make
+    const cv = document.createElement('canvas'); cv.width = 128; cv.height = 48; const tex = new THREE.CanvasTexture(cv);
+    const scr = new THREE.Mesh(new THREE.PlaneGeometry(.044, .0165), new THREE.MeshBasicMaterial({ map: tex })); scr.rotation.x = -Math.PI / 2 + .35; scr.rotation.z = Math.PI; scr.position.set(0, .107, -.02); g.add(scr);
+    const muzzle = new THREE.Object3D(); muzzle.position.set(0, .075, -.19); g.add(muzzle);
+    // where it will land: a ring on the floor
+    const ring = new THREE.Mesh(new THREE.RingGeometry(.18, .22, 32), new THREE.MeshBasicMaterial({ color: 0x66e0ff, transparent: true, opacity: .7, depthWrite: false }));
+    ring.rotation.x = -Math.PI / 2; ring.visible = false; scene.add(ring);
+    scene.add(g);
+    const sp = { kind: 'spawner', g, muzzle, ring, held: null, v: new V3(), w: new V3(), cool: 0, home: new V3(0, 1.02, 1.44), homeY: Math.PI / 2 };
+    sp.label = name => { const x = cv.getContext('2d'); x.fillStyle = '#0d1418'; x.fillRect(0, 0, 128, 48); x.fillStyle = SPAWN_COL[name] || '#66e0ff'; x.font = 'bold 26px monospace'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(name.toUpperCase(), 64, 25); tex.needsUpdate = true; ring.material.color.set(SPAWN_COL[name] || '#66e0ff'); };
+    sp.label('dummy');
+    return sp;
+  }
+  const gun = makeGun(), knife = makeKnife(), stakeL = makeStakeLauncher(), spawner = makeSpawner(), WEAP = [gun, knife, stakeL, spawner];
+  R.stakeL = stakeL; R.spawner = spawner;
   // a small studio environment for the steel to reflect (metal with nothing to reflect renders black)
   {
     const face = (kind) => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d');
@@ -386,8 +436,8 @@ function makeVR(o) {
   table.position.set(0, .975, 1.55); table.receiveShadow = table.castShadow = true;
   const tableG = new THREE.Group(); tableG.add(table); tableG.visible = false; scene.add(tableG);
   for (const x of [-.4, .4]) for (const z of [-.18, .18]) { const l = new THREE.Mesh(new THREE.BoxGeometry(.04, .95, .04), table.material); l.position.set(x, .475, 1.55 + z); tableG.add(l); }
-  function home(w) { w.held = null; w.holstered = false; w.g.position.copy(w.home); w.g.quaternion.setFromEuler(new THREE.Euler(0, w.kind === 'gun' ? .4 : -.3, Math.PI / 2)); w.v.set(0, 0, 0); w.w.set(0, 0, 0); w.free = false; }
-  home(gun); home(knife);
+  function home(w) { w.held = null; w.holstered = false; w.g.position.copy(w.home); w.g.quaternion.setFromEuler(new THREE.Euler(0, w.homeY !== undefined ? w.homeY : w.kind === 'gun' ? .4 : -.3, Math.PI / 2)); w.v.set(0, 0, 0); w.w.set(0, 0, 0); w.free = false; }
+  for (const w of WEAP) home(w);
   for (const w of WEAP) w.g.visible = false;
 
   /* ---------- input ---------- */
@@ -486,6 +536,7 @@ function makeVR(o) {
     gun: { p: new V3(0, -.014, .02), q: new Q4().setFromEuler(new THREE.Euler(-Math.PI / 2 + .6, 0, 0)) },   // grip rod is raked ~40deg, so pitch the barrel up to level; handle sits in the closed fingers
     knife: { p: new V3(0, -.004, .028), q: new Q4().setFromEuler(new THREE.Euler(-.3, 0, Math.PI / 2)) },
   };
+  HOLD.stake = HOLD.gun; HOLD.spawner = HOLD.gun;
   R.HOLD = HOLD; R.fingerPose = (h, curl, solid, dt) => pose(h, curl, false, 0, solid, dt);
   /* ---------- physical hands (Beyond Sandbox style) ----------
      Each hand is a physics body that chases the controller by velocity: walls, floors, tables and bodies stop it and
@@ -631,7 +682,7 @@ function makeVR(o) {
       }
       if (up && h.grabbed) { h.grabbed.fling(h.throwV || h.vel); h.grabbed.release(); h.grabbed = null; }
       if (h.grabbed) h.grabbed.moveGrab(s.pos.clone());
-      pose(h, Math.max(s.squeeze, h.holding ? 1 : 0, s.trigger * .6) * (R.player ? R.player.curlLimit(h) : 1), h.holding && h.holding.kind === 'gun', s.trigger, h.holding ? null : makeSolid(h), dt);
+      pose(h, Math.max(s.squeeze, h.holding ? 1 : 0, s.trigger * .6) * (R.player ? R.player.curlLimit(h) : 1), h.holding && /^(gun|stake|spawner)$/.test(h.holding.kind), s.trigger, h.holding ? null : makeSolid(h), dt);
       h.g.visible = true;
       // punch: an empty hand moving fast into him
       if (!h.holding && !h.grabbed && h.punchT <= 0) {
@@ -647,12 +698,32 @@ function makeVR(o) {
         }
       }
       // buttons
-      if (pressed(h, 'a')) { if (h.holding === gun && R.player) R.player.magRelease(h); else summon(h.i === 1 ? gun : knife, h); }   // holding the gun: A drops the magazine
+      if (pressed(h, 'a')) {
+        if (h.holding === spawner && R.sandbox) { spawner.label(R.sandbox.next()); haptic(h, .3, 25); sfx.clink(.2); }   // next thing to make
+        else if (h.holding === gun && R.player) R.player.magRelease(h);   // holding the gun: A drops the magazine
+        else summon(h.i === 1 ? gun : knife, h);
+      }
+      const menuOpen = R.menu && R.menu.open && h.i === 1;
+      // the stake launcher: one stake, then the air recharges
+      if (h.holding === stakeL && pressed(h, 'trigger') && stakeL.cool <= 0 && !menuOpen && R.stakes) {
+        const at = stakeL.muzzle.getWorldPosition(new V3()), dir = new V3(0, 0, -1).applyQuaternion(stakeL.g.getWorldQuaternion(new Q4()));
+        R.stakes.fire(at, dir); stakeL.cool = 1.1; stakeL.kick = 1; stakeL.loaded.visible = false;
+        sfx.thud(1); sfx.rack(); haptic(h, 1, 120);
+      }
+      // the spawn gun: whatever it's set to, where it's pointing
+      if (h.holding === spawner && R.sandbox) {
+        const at = spawner.muzzle.getWorldPosition(new V3()), dir = new V3(0, 0, -1).applyQuaternion(spawner.g.getWorldQuaternion(new Q4()));
+        const p = R.sandbox.aim(at, dir);
+        spawner.ring.visible = !!p && !menuOpen; if (p) spawner.ring.position.copy(p).add(new V3(0, .01, 0));
+        if (p && pressed(h, 'trigger') && spawner.cool <= 0 && !menuOpen) { R.sandbox.spawnAt(p, h.g.position); spawner.cool = .3; haptic(h, .6, 50); }
+      }
       if (h.i === 1 && pressed(h, 'b')) o.slow();
       if (h.i === 0 && pressed(h, 'menu') && R.menu) R.menu.toggle();
       if (h.i === 0 && pressed(h, 'b')) { o.reset(); for (const w of WEAP) if (!w.held) home(w); R.player && R.player.reset(); }
     }
     // weapons
+    if (!spawner.held) spawner.ring.visible = false;
+    if (stakeL.cool <= 0 && !stakeL.loaded.visible) { stakeL.loaded.visible = true; sfx.clink(.4); }
     for (const w of WEAP) {
       w.cool -= dt;
       if (w.holstered && !w.held) continue;   // on your belt: the body moves it
@@ -784,6 +855,7 @@ function makeVR(o) {
     h.holding = null; w.held = null; w.free = true; w.v.copy(h.throwV || h.vel);
   };
   R.giveHand = giveHand; R.haptic = haptic;
+  R.toHand = kind => { const w = WEAP.find(x => x.kind === kind); if (w) summon(w, R.hands[1]); };
   R.gun = gun; R.knife = knife;
   return R;
 }
