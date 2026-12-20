@@ -329,7 +329,7 @@ function makeVR(o) {
   table.position.set(0, .975, 1.55); table.receiveShadow = table.castShadow = true;
   const tableG = new THREE.Group(); tableG.add(table); tableG.visible = false; scene.add(tableG);
   for (const x of [-.4, .4]) for (const z of [-.18, .18]) { const l = new THREE.Mesh(new THREE.BoxGeometry(.04, .95, .04), table.material); l.position.set(x, .475, 1.55 + z); tableG.add(l); }
-  function home(w) { w.held = null; w.g.position.copy(w.home); w.g.quaternion.setFromEuler(new THREE.Euler(0, w.kind === 'gun' ? .4 : -.3, Math.PI / 2)); w.v.set(0, 0, 0); w.w.set(0, 0, 0); w.free = false; }
+  function home(w) { w.held = null; w.holstered = false; w.g.position.copy(w.home); w.g.quaternion.setFromEuler(new THREE.Euler(0, w.kind === 'gun' ? .4 : -.3, Math.PI / 2)); w.v.set(0, 0, 0); w.w.set(0, 0, 0); w.free = false; }
   home(gun); home(knife);
   for (const w of WEAP) w.g.visible = false;
 
@@ -382,6 +382,7 @@ function makeVR(o) {
     perf(true);
     R.presenting = true; btn.textContent = 'EXIT VR';
     for (const h of R.hands) h.g.visible = true; for (const w of WEAP) w.g.visible = true; tableG.visible = true;
+    gun.holstered = knife.holstered = true;   // you start with the pistol on your hip and the knife on your chest
     const t = document.getElementById('title'); if (t) t.remove();
   }
   // VR performance mode: small shadow map redrawn every third frame, lighter physics, fewer blood particles
@@ -427,7 +428,7 @@ function makeVR(o) {
   const HAND_G = 1;   // the world's statics only collide with group 1
   function handBody(h) {
     if (h.body) return h.body;
-    const b = new CANNON.Body({ mass: 3.5, linearDamping: 0, angularDamping: 0, collisionFilterGroup: HAND_G, collisionFilterMask: 1 });
+    const b = new CANNON.Body({ mass: 3.5, linearDamping: 0, angularDamping: 0, collisionFilterGroup: HAND_G, collisionFilterMask: 1 | 4 });   // and the guts
     b.allowSleep = false;
     b.material = PH.M.flesh;
     const fq = h.g.children[0].quaternion, fp = h.g.children[0].position;
@@ -457,8 +458,14 @@ function makeVR(o) {
       b.position.set(s.pos.x, s.pos.y, s.pos.z); b.quaternion.set(s.quat.x, s.quat.y, s.quat.z, s.quat.w); b.velocity.set(0, 0, 0); b.angularVelocity.set(0, 0, 0);
       h.ghostT = .25;   // it may have landed inside something: not solid until it's clear
     } else {
+      // a fast hand stopped dead by something solid: the wrist takes it
+      if (h.cmdV && R.player && !h.holding && b.collisionResponse) {
+        const cs = h.cmdV.length(), as = Math.hypot(b.velocity.x, b.velocity.y, b.velocity.z - 0);
+        if (cs > 5.5 && as < cs * .35 && !nearestGuy(h.g.position, .15)) R.player.impact(h, cs);
+      }
       const vmax = 16, f = Math.min(1, vmax / Math.max(1e-6, d / k));
       b.velocity.set(dx / k * f, dy / k * f + 9.82 * k, dz / k * f);   // (+g: it isn't meant to fall)
+      (h.cmdV = h.cmdV || new V3()).set(dx / k * f, dy / k * f, dz / k * f);
       QB.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w); QE.copy(s.quat).multiply(QB.invert());
       if (QE.w < 0) { QE.x = -QE.x; QE.y = -QE.y; QE.z = -QE.z; QE.w = -QE.w; }
       const sn = Math.hypot(QE.x, QE.y, QE.z), ang = 2 * Math.atan2(sn, QE.w), w = Math.min(40, ang / k) / Math.max(1e-6, sn);
@@ -474,6 +481,8 @@ function makeVR(o) {
     // the hand you see is the physical one
     h.g.position.set(b.position.x, b.position.y, b.position.z); h.g.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
     h.lag = d;
+    // the hand bats gibs and brass about as it moves through them
+    if (h.vel.lengthSq() > .16 && !h.holding) o.gore.poke(h.g.position, h.vel, .07);
     // shoving: a hand pressing into a standing dummy unbalances him (a firm push staggers him, a hard one puts him down)
     if (b.collisionResponse && !h.holding) {
       h.shoveT = Math.max(0, (h.shoveT || 0) - dt);
@@ -542,16 +551,17 @@ function makeVR(o) {
       // grip: weapons stick to the hand (squeeze again to drop or throw); body parts are held while you squeeze
       const sq = s.squeeze > .55, down = sq && !h.sq, up = !sq && h.sq; h.sq = sq;
       if (down) {
-        if (h.holding) { const w = h.holding; h.holding = null; w.held = null; w.free = true; w.v.copy(h.throwV || h.vel); }
+        if (h.holding) { if (!(R.player && R.player.stow(h))) R.drop(h); }
+        else if (R.player && R.player.take(h)) { /* off your kit */ }
         else {
-          const w = WEAP.find(w => !w.held && w.g.position.distanceTo(s.pos) < .17);
+          const w = WEAP.find(w => !w.held && !w.holstered && w.g.position.distanceTo(s.pos) < .17);
           if (w) { h.holding = w; w.held = h; w.free = false; if (!w.stuck) (w === gun ? sfx.rack() : sfx.draw()); haptic(h, .4, 40); }
           else { const n = nearestGuy(s.pos, .1); if (n) { n.g.grab(n.n.point); h.grabbed = n.g; haptic(h, .6, 50); } }
         }
       }
-      if (up && h.grabbed) { h.grabbed.release(); h.grabbed = null; }
+      if (up && h.grabbed) { h.grabbed.fling(h.throwV || h.vel); h.grabbed.release(); h.grabbed = null; }
       if (h.grabbed) h.grabbed.moveGrab(s.pos.clone());
-      pose(h, Math.max(s.squeeze, h.holding ? 1 : 0, s.trigger * .6), h.holding && h.holding.kind === 'gun', s.trigger, h.holding ? null : makeSolid(h), dt);
+      pose(h, Math.max(s.squeeze, h.holding ? 1 : 0, s.trigger * .6) * (R.player ? R.player.curlLimit(h) : 1), h.holding && h.holding.kind === 'gun', s.trigger, h.holding ? null : makeSolid(h), dt);
       h.g.visible = true;
       // punch: an empty hand moving fast into him
       if (!h.holding && !h.grabbed && h.punchT <= 0) {
@@ -567,14 +577,14 @@ function makeVR(o) {
         }
       }
       // buttons
-      if (h.i === 1 && pressed(h, 'a')) summon(gun, h);
-      if (h.i === 0 && pressed(h, 'a')) summon(knife, h);
+      if (pressed(h, 'a')) { if (h.holding === gun && R.player) R.player.magRelease(h); else summon(h.i === 1 ? gun : knife, h); }   // holding the gun: A drops the magazine
       if (h.i === 1 && pressed(h, 'b')) o.slow();
-      if (h.i === 0 && pressed(h, 'b')) { o.reset(); for (const w of WEAP) if (!w.held) home(w); }
+      if (h.i === 0 && pressed(h, 'b')) { o.reset(); for (const w of WEAP) if (!w.held) home(w); R.player && R.player.reset(); }
     }
     // weapons
     for (const w of WEAP) {
       w.cool -= dt;
+      if (w.holstered && !w.held) continue;   // on your belt: the body moves it
       if (w.stuckIn && !w.held) {
         const b = w.stuckIn.b, m = new THREE.Matrix4().compose(new V3(b.position.x, b.position.y, b.position.z), new Q4(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w), new V3(1, 1, 1)).multiply(w.stuckIn.rel);
         m.decompose(w.g.position, w.g.quaternion, new V3());
@@ -582,6 +592,7 @@ function makeVR(o) {
         const hg = w.held.g, H = HOLD[w.kind];   // it sits in the physical hand
         w.g.quaternion.copy(hg.quaternion).multiply(H.q);
         w.g.position.copy(H.p).applyQuaternion(hg.quaternion).add(hg.position);
+        if (R.player) { w.g.updateMatrixWorld(true); R.player.wobble(w, w.held); }
       } else if (w.free) {   // dropped or thrown: falls, bounces, comes to rest
         w.v.y -= 9.8 * dt; w.g.position.addScaledVector(w.v, dt);
         const gy = Math.max(PH.groundY(w.g.position.x, w.g.position.z), Math.abs(w.g.position.x - table.position.x) < .45 && Math.abs(w.g.position.z - table.position.z) < .22 ? 1.0 : 0) + .02;
@@ -595,9 +606,15 @@ function makeVR(o) {
       const h = gun.held;
       if (pressed(h, 'trigger') && gun.cool <= 0) {
         const at = gun.muzzle.getWorldPosition(new V3()), dir = new V3(0, 0, -1).applyQuaternion(gun.g.getWorldQuaternion(tq));
+        if (R.player && !R.player.fire()) { gun.cool = .15; haptic(h, .15, 20); }   // click: empty
+        else {
         sfx.shot(); gun.cool = .12; gun.kick = 1; haptic(h, 1, 80);
-        o.shootRay(at, dir);
+        if (!(R.player && R.player.selfShot(at, dir, h) !== null)) o.shootRay(at, dir);
+        // the spent case flies out of the ejection port, up and to the right
+        { const gq = gun.g.getWorldQuaternion(new Q4()), port = new V3(.014, .049, -.05).applyQuaternion(gq).add(gun.g.getWorldPosition(new V3()));
+          const ev = new V3(rnd(1.6, 2.4), rnd(1.2, 2), rnd(.2, .8)).applyQuaternion(gq).add(h.vel); o.gore.casing(port, ev); }
         gun.flash.material.opacity = 1; gun.light.intensity = 4; gun.flash.rotation.z = rnd(0, 6);
+        }
       }
     }
     gun.kick *= Math.exp(-dt * 18); gun.flash.material.opacity *= Math.exp(-dt * 40); gun.light.intensity *= Math.exp(-dt * 40);
@@ -671,13 +688,22 @@ function makeVR(o) {
       if (knife.stuck && knife.held && knife.stuckIn) { knife.stuckIn = null; knife.stuck.pin.con.equations.forEach(e => { e.maxForce = 650; e.minForce = -650; }); }
     }
     if (knife.bloody > 0) { knife.bloody -= dt * .02; knife.blade.material = knife.bloody > .05 ? bloodySteel : knife.bladeMat; }
+    R.player && R.player.update(dt, sdt);
   };
   const bloodySteel = new THREE.MeshStandardMaterial({ color: 0x5a0a0e, metalness: .7, roughness: .25, side: THREE.DoubleSide, envMap: R.envT });
-  function summon(w, h) {
+  function summon(w, h) { giveHand(h, w); w === gun ? sfx.rack() : sfx.draw(); }
+  function giveHand(h, w) {
     for (const x of R.hands) if (x.holding === w) x.holding = null;
-    if (h.holding && h.holding !== w) { h.holding.held = null; h.holding.free = true; h.holding.v.set(0, 0, 0); }
-    h.holding = w; w.held = h; w.free = false; haptic(h, .5, 40); w === gun ? sfx.rack() : sfx.draw();
+    if (h.holding && h.holding !== w) R.drop(h);
+    h.holding = w; w.held = h; w.free = false; w.holstered = false; haptic(h, .5, 40);
   }
+  // let go of whatever is in the hand (thrown at the hand's speed)
+  R.drop = h => {
+    const w = h.holding; if (!w) return;
+    if (w.item) return R.player.drop(h);
+    h.holding = null; w.held = null; w.free = true; w.v.copy(h.throwV || h.vel);
+  };
+  R.giveHand = giveHand; R.haptic = haptic;
   R.gun = gun; R.knife = knife;
   return R;
 }

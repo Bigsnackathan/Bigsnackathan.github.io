@@ -81,13 +81,17 @@ function makeAudio(opt) {
     // a 9 mm pistol: the recorded shot carries its own crack and tail
     shot() { if (!ok()) return; if (!play('shot', { gain: 1, rate: .04, wet: .25, cap: 3 })) { hiss('highpass', 1800, .7, 1.1, .09, .6, .001); tone(140, 38, 1.1, .28, 'sine', .4); } },
     // a bullet or blade going into him
-    flesh(k = 1) { if (!ok()) return; if (!play('flesh', { gain: .75 * k, wet: .15 })) hiss('bandpass', rnd(500, 750), 1.4, .7, .11, .1); },
-    bone() { if (!ok()) return; play(Math.random() < .5 ? 'bone' : 'wetbone', { gain: .8, wet: .15, cap: 2 }); },
-    splat(k = 1) { if (!ok()) return; if (!play('splat', { gain: .8 * k, wet: .2, cap: 2 })) A.flesh(); },
-    stab(k = 1) { if (!ok()) return; play('stab', { gain: .85 * k, wet: .12, cap: 2 }); play('flesh', { gain: .45 * k, wet: .1, delay: .01 }); },
+    flesh(k = 1) { if (!ok()) return; if (!play('flesh', { gain: Math.min(1.4, 1.05 * k), wet: .15, pitch: .92 })) hiss('bandpass', rnd(500, 750), 1.4, .7, .11, .1); },
+    bone() { if (!ok()) return; play(Math.random() < .5 ? 'bone' : 'wetbone', { gain: 1.1, wet: .15, cap: 2 }); },
+    splat(k = 1) { if (!ok()) return; if (!play('splat', { gain: Math.min(1.5, 1.1 * k), wet: .2, cap: 2, pitch: .9 })) A.flesh(); play('flesh', { gain: .5 * k, wet: .1, delay: .03, pitch: .8 }); },
+    // an artery squirting with a heartbeat: a short wet spurt, quieter as the pressure drops
+    squirt(p = 1) { if (!ok()) return; play('stab', { gain: .18 + .3 * p, wet: .1, cap: 2, pitch: 1.5 + .3 * p, rate: .1 }); },
+    stab(k = 1) { if (!ok()) return; play('stab', { gain: 1.1 * k, wet: .12, cap: 2 }); play('flesh', { gain: .7 * k, wet: .1, delay: .01 }); },
     slice(k = 1) { if (!ok()) return; play('slice', { gain: .55 * k, wet: .12, cap: 2 }); },
     swish(speed) { if (!ok()) return; const k = Math.min(1, (speed - 2) / 5); if (k > 0) play('swish', { gain: .2 + .45 * k, pitch: .85 + .3 * k, wet: .1, cap: 1 }); },
     draw() { if (!ok()) return; play('draw', { gain: .5, wet: .1, cap: 1 }); },
+    tink(v = 1) { if (!ok()) return; play('clink', { gain: Math.min(.22, .05 + .04 * v), wet: .2, cap: 3, pitch: 2.4, rate: .15 }); },   // brass on the floor
+    dry() { if (!ok()) return; play('clink', { gain: .12, pitch: 1.7, cap: 2, lp: 3000 }); },   // the trigger on an empty chamber
     rack() { if (!ok()) return; play('rack', { gain: .55, wet: .1, cap: 1 }); },
     clink(v = 2) { if (!ok()) return; play('clink', { gain: Math.min(.6, .12 * v), wet: .25, cap: 2, pitch: 1.15 }); },
     punch() { if (!ok()) return; if (!play('punch', { gain: .9, wet: .15 })) { tone(110, 45, 1, .16, 'sine', .15); hiss('lowpass', 500, 1, .8, .09, .15); } },
@@ -99,6 +103,10 @@ function makeAudio(opt) {
     step() { if (!ok()) return; if (!play('step' + surface, { gain: .3, wet: .1, cap: 2, rate: .08 })) hiss('lowpass', 300, .7, .12, .06, .1); },
     drip(v) { if (!ok()) return; if (!play('drip', { gain: Math.min(.35, .05 + v * .03), wet: .45, cap: 3, rate: .15 })) tone(rnd(700, 1100), rnd(1500, 2400), .035, .04, 'sine', .3); },
     grunt() { if (!ok() || !voiceFree()) return; play('grunt', { gain: .6, wet: .2, cap: 1 }); },
+    // terrified witnesses: each guy keeps his own timing, the caller scales by distance
+    scream(g = 1) { if (!ok()) return; play('scream', { gain: .55 * g, wet: .3, cap: 2, rate: .06 }); },
+    beg(g = 1) { if (!ok()) return; play('beg', { gain: .6 * g, wet: .25, cap: 2, rate: .05 }); },
+    panic(g = 1) { if (!ok()) return; play('panic', { gain: .5 * g, wet: .3, cap: 2, rate: .08 }); },
     death() { if (!ok()) return; lastVoice = ctx.currentTime + .6; play('death', { gain: .7, wet: .25, cap: 1 }); },
   };
   return A;

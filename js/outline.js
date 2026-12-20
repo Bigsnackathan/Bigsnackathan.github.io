@@ -11,6 +11,9 @@ function makeOutliner(renderer, scene, o) {
     #include <common>
     #include <skinning_pars_vertex>
     uniform float px; uniform vec2 res;
+    #ifdef DENT
+    uniform vec4 dents[8]; uniform float dentR[8];
+    #endif
     #ifdef USE_OLN
     attribute vec3 olN;
     #endif
@@ -22,8 +25,12 @@ function makeOutliner(renderer, scene, o) {
       #include <skinbase_vertex>
       #include <skinnormal_vertex>
       #include <begin_vertex>
+      #ifdef DENT
+      for (int i = 0; i < 8; i++) { vec3 dd = position - dents[i].xyz; float r = dentR[i]; transformed += objectNormal * dents[i].w * exp(-dot(dd, dd) / (r * r)); }
+      #endif
       #include <skinning_vertex>
       vec4 mv = modelViewMatrix * vec4(transformed, 1.);
+      mv.xyz += normalize(mv.xyz) * .01;   // pushed a little away from the eye: only shows past the silhouette, not through creases
       vec4 clip = projectionMatrix * mv;
       vec3 nv = normalize(normalMatrix * objectNormal);
       vec2 d = (projectionMatrix * vec4(nv, 0.)).xy;
@@ -73,7 +80,9 @@ function makeOutliner(renderer, scene, o) {
     const skinned = !!m.isSkinnedMesh, front = !!m.userData.olFront;
     let smooth = false;
     if (!skinned && !m.userData.olDynamic) smooth = smoothNormals(m.geometry);
-    const t = skinned ? new THREE.SkinnedMesh(m.geometry, mat(true, false, front)) : new THREE.Mesh(m.geometry, mat(false, smooth, front));
+    let om = skinned ? mat(true, false, front) : mat(false, smooth, front);
+    if (m.userData.dentU) { om = om.clone(); om.uniforms = { px, res, dents: { value: m.userData.dentU.dents }, dentR: { value: m.userData.dentU.dentR } }; om.defines = Object.assign({}, om.defines, { DENT: '' }); }
+    const t = skinned ? new THREE.SkinnedMesh(m.geometry, om) : new THREE.Mesh(m.geometry, om);
     if (skinned) { t.bind(m.skeleton, m.bindMatrix); t.bindMode = m.bindMode; }
     t.userData.isOutline = true; t.castShadow = t.receiveShadow = false; t.frustumCulled = m.frustumCulled; t.renderOrder = m.renderOrder;
     t.raycast = () => {}; t.matrixAutoUpdate = true;

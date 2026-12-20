@@ -26,3 +26,6 @@ Vincent Sevedge (2009), which this credit satisfies.
 | blood drips (`drip*`) | Dripping water loop | qubodup | https://opengameart.org/content/dripping-water-loop |
 
 The files were taken from the CC0 mirrors at https://github.com/zuujis-cc0 (opengameart-sound-effect-*).
+- beg0-5: "Please help somebody!" by Nocturnal_Vanguard (CC0) — https://opengameart.org/content/please-help-somebody
+- scream0-2: "Horror scream1" by Vinrax (CC0) — https://opengameart.org/content/horror-scream1
+- panic0-7: "Male Grunt/Yelling sounds" by HaelDB (CC0) — https://opengameart.org/content/male-gruntyelling-sounds

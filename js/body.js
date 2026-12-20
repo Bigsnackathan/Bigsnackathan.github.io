@@ -108,6 +108,12 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   const G = { mode: 'idle', health: 100, cons: 1, t: 0, wounds: [], P, grip: [.45, .45], kills: 0, mu: 1, fat: 0, limp: {}, effort: 0, model };
   const com = new V3(), vel = new V3(), feet = [new V3(), new V3()];
   let heading = 0, step = null, balance = 1, crouch = 0, calmT = 0, lastFoot = 1, turn = null;
+  // fear: what seeing someone butchered does to him. flee, beg, or give up and lie there
+  let fearMode = null, voiceT = 0;
+  G.fear = 0; G.gaveUp = false; G.threat = null;
+  // anger: hurt but not broken, he comes at you and swings (only when there's someone in the world to hit: VR)
+  let swingCool = 0;
+  G.anger = 0; G.swing = null; G.canFight = false;
   const PINS = [];   // knives stuck in him
   const jerk = { x: 0, z: 0, vx: 0, vz: 0, hx: 0, hz: 0, hvx: 0, hvz: 0, tw: 0, vtw: 0 };
   const armT = [new V3(), new V3()], armInit = [false, false];
@@ -115,7 +121,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   const gripT = [.45, .45];
 
   function reset() {
-    G.mode = 'idle'; G.health = 100; G.cons = 1; G.t = 0; G.mu = 1;
+    G.mode = 'idle'; G.health = 100; G.cons = 1; G.t = 0; G.mu = 1; G.fear = 0; G.gaveUp = false; fearMode = null; G.fearMode = null; G.anger = 0; G.swing = null;
     // nothing from before carries over: every balance timer, reflex and leftover state starts clean
     devT = 0; tiltT = 0; tipT = 0; pullT = 0; bumpT = 0; downT = 0; stillT = 0; calmT = 0;
     roll = null; brace = null; rise = null; step = null; sleeping = false; G.why = ''; G.lying = null; wobPh = rnd(0, 6.3); turn = null;
@@ -196,6 +202,29 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
         balance -= Math.abs(turn.w) * .018 * dt; balance = Math.max(balance, turn.t > .3 ? .12 : -1);   // he keeps his feet while he turns, then goes
         turn.w *= Math.exp(-dt * turn.k);
       }
+      if (fearMode === 'flee' && G.threat) {   // running away from whoever is doing this, as fast as his legs allow
+        const away = com.clone().sub(G.threat).setY(0); if (away.lengthSq() < 1e-4) away.set(Math.sin(heading), 0, Math.cos(heading)); away.normalize();
+        for (const ax of ['x', 'z']) if (Math.abs(com[ax]) > ROOM - 2.5) away[ax] -= Math.sign(com[ax]) * (Math.abs(com[ax]) - ROOM + 2.5) * .8;   // cornered: run along the wall
+        const wl = PH.nearestWall(Vof(P.chest.b), away, 1.3); if (wl) away.addScaledVector(wl.n, 1.2);
+        away.setY(0).normalize();
+        const run = (1.25 + .7 * Math.min(1, G.fear)) * clamp(G.health / 100, .45, 1) * (1 - .4 * Math.max(legHurt(0), legHurt(1)));
+        vel.lerp(away.multiplyScalar(run), Math.min(1, dt * 2.2));
+        let dh = Math.atan2(away.x, away.z) - heading; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); heading += dh * Math.min(1, dt * 5);
+        balance = Math.max(balance, .3); calmT = 0;
+      } else if (!fearMode && G.anger > .3 && G.canFight && G.threat && G.health > 30 && com.distanceTo(G.threat.clone().setY(0)) < 8) {   // going for you
+        const to = G.threat.clone().sub(com).setY(0), dist = to.length(); to.normalize();
+        let dh = Math.atan2(to.x, to.z) - heading; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); heading += dh * Math.min(1, dt * 4);
+        // close the distance to arm's length, and keep it (back off a step if he's too close)
+        vel.lerp(to.multiplyScalar(clamp((dist - .5) * 2.2, -.7, 1.3)), Math.min(1, dt * (G.swing ? 1.2 : 2.2)));
+        if (dist > .65 && G.mode === 'idle') { G.mode = 'stumble'; calmT = 0; }
+        if (G.mode === 'stumble') { balance = Math.max(balance, .35); calmT = 0; }
+        swingCool -= dt;
+        if (dist < .68 && swingCool <= 0 && !G.swing && !grab) { G.swing = { side: Math.random() < .5 ? 'L' : 'R', t: 0, dur: .55, done: false, live: false }; swingCool = rnd(.9, 1.6); }
+      } else if (fearMode === 'beg' && G.threat) {   // facing his killer, cowering
+        const to = G.threat.clone().sub(com); let dh = Math.atan2(to.x, to.z) - heading; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); heading += dh * Math.min(1, dt * 3);
+        crouch = Math.max(crouch, .17); vel.multiplyScalar(Math.exp(-dt * 3));
+      }
+      if (G.swing) { G.swing.t += dt; const u = G.swing.t / G.swing.dur; G.swing.live = u > .35 && u < .8; if (u >= 1) G.swing = null; }
       com.addScaledVector(vel, dt);
       const lim = ROOM - .35;
       for (const ax of ['x', 'z']) if (Math.abs(com[ax]) > lim) { com[ax] = Math.sign(com[ax]) * lim; vel[ax] *= -.35; balance -= .15; }
@@ -316,6 +345,21 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
         tg.lerp(wp.addScaledVector(wp.clone().sub(sh).normalize(), -.06), .9 * (1 - flail));
         gripT[i] = .85;
       }
+      let pole = null; armLift[t] = 0;
+      if (G.swing && G.swing.side === t && G.threat) {   // a punch: fist back by the shoulder, then thrown at your face
+        const u = G.swing.t / G.swing.dur, aim = G.threat.clone().add(v(0, -.14, 0)).addScaledVector(fwd, .12);
+        const back = sh.clone().addScaledVector(fwd, -.05).addScaledVector(out, .08).add(v(0, -.12, 0));
+        const k = u < .35 ? u / .35 : u < .6 ? 1 : 1 - (u - .6) / .4;
+        if (u < .35) tg.lerp(back, k); else tg.copy(back).lerp(aim, u < .6 ? (u - .35) / .25 : 1).lerp(sh.clone().add(v(0, -.38, 0)), u < .6 ? 0 : 1 - k);
+        gripT[i] = 1; armLift[t] = 1;
+      }
+      if (fearMode === 'beg' && flail < .5) {   // hands up in front of him, palms out, elbows tucked, shaking
+        const f = sh.clone().addScaledVector(out, -.02).add(v(0, .07 + Math.sin(G.t * 23 + i) * .012, 0)).addScaledVector(fwd, .28);
+        tg.lerp(f, .95); gripT[i] = .05; pole = null; armLift[t] = 1;
+      } else if (fearMode === 'flee' && flail < .6) {   // arms pumping
+        const ph = G.t * 9 + i * Math.PI;
+        tg.addScaledVector(fwd, Math.sin(ph) * .18).add(v(0, .1 + Math.cos(ph) * .04, 0)); gripT[i] = .9;
+      }
       if (floor > 0) { const f = sh.clone().addScaledVector(fwd, .28).addScaledVector(out, .1); f.y = Math.min(feet[0].y, feet[1].y) + .06; tg.lerp(f, floor); gripT[i] = .1; }
       if (brace) {
         const side = brace.p.clone().sub(sh).dot(out), other = i === 0 ? -1 : 1;
@@ -324,7 +368,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
           tg.copy(bp); gripT[i] = .1;
         }
       }
-      ik(ua, la, tg, out.clone().multiplyScalar(.5).addScaledVector(fwd, -1).add(v(0, -.3, 0)), v(0, 0, -1));
+      ik(ua, la, tg, pole || out.clone().multiplyScalar(.5).addScaledVector(fwd, -1).add(v(0, -.3, 0)), v(0, 0, -1));
       P['hand' + t].D.copy(la.D);
       G.grip[i] += (gripT[i] - G.grip[i]) * Math.min(1, dt * 8);
     }
@@ -356,6 +400,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   }
   const TG = {};
   const QE2 = new Q4(), QC2 = new Q4();
+  const ARMS = { uaL: 1, laL: 1, uaR: 1, laR: 1, handL: 1, handR: 1 }, armLift = { L: 0, R: 0 };
   function drive(dt) {
     const kb = Math.min(1, dt * 18);
     for (const n of RAGN) {
@@ -371,6 +416,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       const dx = (wx - av.x) * ka, dy = (wy - av.y) * ka, dz = (wz - av.z) * ka, tk = torqueClamp(n, dx, dy, dz, dt);
       av.x += dx * tk; av.y += dy * tk; av.z += dz * tk;
       const pin = PIN[n] * w;
+      if (ARMS[n] && armLift[n.slice(-1)]) b.velocity.y += 9.82 * dt * .8 * w * armLift[n.slice(-1)];   // the shoulder and elbow hold the arm's own weight, so it can go where it's aimed
       if (pin > 0) {
         // pin towards the target with the target's own velocity fed forward, so a stepping foot keeps up with its step
         const kl = Math.min(1, kb * pin * 2.2 * CFG.balance), vv = b.velocity;
@@ -570,6 +616,14 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       skinBlood.bruise(skinBlood.nearest(at), clamp(.02 + vi * .006, .02, .05), clamp((vi - 2.2) * .22, .1, .7));
     }
     sfx.thud(vi, p.n === 'head');
+    // slammed into a wall or the floor hard (thrown, dropped from a height): it hurts, bruises, and breaks bones
+    if (vi > 4.5 && (p.n !== 'head' || vi > 3)) {
+      const at = v(e.target.position.x, e.target.position.y, e.target.position.z), vv = skinBlood.nearest(at);
+      skinBlood.dent(vv, Math.min(.03, .004 * vi), .08); skinBlood.bruise(vv, clamp(.03 + .006 * vi, .03, .08), clamp(.12 * vi, .5, 1.3));
+      if (G.mode === 'rag' || vi > 6) hurt((vi - 4.5) * (/^(chest|belly|pelvis)$/.test(p.n) ? 6 : 3));
+      if (vi > 7.5) { sfx.bone(); G.cons -= .3; if (/^(ua|la|ul|ll)/.test(p.n)) p.weak = 1; }
+      if (vi > 6 && G.mode !== 'rag') fall(.5);
+    }
     if (p.n === 'head' && vi > 3) {
       G.cons -= (vi - 3) * .25;
       hurt((vi - 3) * 5);
@@ -827,6 +881,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     G.effort = 0;
     if (alive) G.cons = Math.min(1, G.cons + dt * .06); else deadT += dt;
     steerGrab(dt);
+    if (dt > 0) { fearTick(dt, alive); G.anger = Math.max(0, G.anger - dt * .02); if (!alive || G.mode === 'rag') G.swing = null; }
     if (dt <= 0) return;
     if (G.mode !== 'rag') {
       if (G.mode === 'getup') rise.t += dt * CFG.recovery;
@@ -883,7 +938,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     if (up || !alive || dt <= 0) return;
     const moving = P.pelvis.b.velocity.length() > .8;
     downT = moving || grab ? Math.max(0, downT - dt) : downT + dt * CFG.recovery;
-    if (downT > wait && G.health > 38 && G.cons > .6 && !grab && !roll) chooseRecovery();
+    if (downT > wait && G.health > 38 && G.cons > .6 && !grab && !roll && !G.gaveUp) chooseRecovery();
   };
   G.update = dt => { G.pre(dt); if (dt > 0) PH.step(dt); G.post(dt); };
 
@@ -929,6 +984,60 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     if (f.y < -.45) { roll = null; startGetup('prone'); return; }
     if (roll.t > 2.6) { roll.tries++; roll.dir = -d; roll.t = 0; if (roll.tries > 3) { roll = null; downT = 0; } }
   }
+  function fearTick(dt, alive) {
+    if (!alive || G.cons < .35) { if (!alive) { fearMode = null; G.fearMode = null; } return; }
+    if (!G.fear && !fearMode) return;
+    const td = G.threat ? Vof(P.head.b).distanceTo(G.threat) : 9;
+    G.fear = Math.max(0, G.fear - dt * (td > 9 ? .09 : .025));
+    if (fearMode) G.anger = 0;
+    if (fearMode && fearMode !== 'give' && G.fear < .12) { fearMode = null; G.fearMode = null; }
+    // a beggar whose killer walks right up to him may break and run; a runner who is caught begs
+    if (fearMode === 'beg' && td < .9 && Math.random() < dt * .25) fearMode = 'flee';
+    else if (fearMode === 'flee' && td < .8 && G.mode !== 'rag' && Math.random() < dt * .4) fearMode = 'beg';
+    if (fearMode === 'give' && G.mode !== 'rag') { G.why = 'gave up'; fall(0); }
+    G.fearMode = fearMode;
+    voiceT -= dt;
+    if (voiceT <= 0 && fearMode) {
+      const g = clamp(2.5 / (td + .5), .2, 1) * (G.cons > .6 ? 1 : .6);
+      if (grab || fearMode === 'beg') { sfx.beg(g); voiceT = rnd(2.2, 3.8); }
+      else if (fearMode === 'flee') { (Math.random() < .3 ? sfx.scream : sfx.panic)(g); voiceT = rnd(1.8, 3.2); }
+      else { sfx.beg(g * .45); voiceT = rnd(4, 8); }   // he has given up: a weak plea now and then
+    }
+  }
+  // hurt by you: does it make him angry or afraid?
+  function provoke(kind) {
+    if (G.health <= 0 || !G.canFight) return;
+    if (fearMode || G.health < 40) { if (!fearMode) G.witness(Vof(P.head.b), .5); return; }
+    if (kind === 'punch' || Math.random() < .35) G.anger = Math.min(1, G.anger + .5);
+    else G.witness(Vof(P.head.b), .6);
+  }
+  // he saw something terrible happen at p (k: how terrible, 1 = a man butchered in front of him)
+  G.witness = (p, k) => {
+    if (G.health <= 0 || G.cons < .35) return;
+    const d = Vof(P.head.b).distanceTo(p);
+    k *= clamp(4.5 / (d + 1.2), .12, 1);
+    if (k < .04) return;
+    const fresh = !fearMode;
+    G.fear = Math.min(1.6, G.fear + k);
+    if (G.fear < .25) { if (G.mode === 'idle') { G.mode = 'stumble'; calmT = 0; } return; }   // a flinch
+    if (fresh || (fearMode !== 'give' && G.fear > 1.2 && Math.random() < .35)) {
+      const td = G.threat ? Vof(P.head.b).distanceTo(G.threat) : 9, r = Math.random();
+      fearMode = G.fear > 1.1 && r < .22 ? 'give' : (td < 2.4 && r < .6) || grab || G.mode === 'rag' && G.health < 50 ? 'beg' : 'flee';
+      if (G.mode === 'idle' && fearMode !== 'give') { G.mode = 'stumble'; calmT = 0; }
+      if (fearMode === 'give') G.gaveUp = true;
+      G.fearMode = fearMode;
+      sfx.scream(clamp(3 / (d + .5), .3, 1)); voiceT = rnd(1.4, 2.6);
+    }
+  };
+  G.scare = mode => { G.fear = 1; fearMode = G.fearMode = mode; if (mode === 'give') G.gaveUp = true; if (G.mode === 'idle') { G.mode = 'stumble'; calmT = 0; } };   // tests
+  // the player's voice through the mic (0..1 loudness): shouting at them makes it worse
+  G.hear = loud => {
+    if (G.health <= 0 || !G.threat) return;
+    const d = Vof(P.head.b).distanceTo(G.threat);
+    if (d > 10) return;
+    if (fearMode || loud > .55) G.witness(G.threat, loud * (fearMode ? .25 : .45));
+    if (fearMode === 'beg' && voiceT > .6) voiceT = .3 + Math.random() * .4;   // they answer you, begging louder
+  };
   // turn a set of parts together about an axis through a point (a push against the floor does this)
   function comOf(list) { const c = new V3(); let m = 0; for (const n of list) { const b = P[n].b; c.x += b.position.x * b.mass; c.y += b.position.y * b.mass; c.z += b.position.z * b.mass; m += b.mass; } return c.divideScalar(m); }
   function spin(list, at, ax, want, k) {
@@ -1011,10 +1120,13 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   // kind: 'shot' (entry + exit wound) or 'punch' (no wound)
   function hit(point, normal, dir, o = {}) {
     const kind = o.kind || 'shot';
+    provoke(kind);
     G.settle = 0;
     const nh0 = G.near(point), p = nh0 && nh0.d < .05 ? P[nh0.body.part.n] : partAt(point);
     const wasUp = G.mode === 'idle' || G.mode === 'stumble';
     p.weak = .9; if (p.par) P[p.par].weak = Math.max(P[p.par].weak, .4);
+    { const dv = o.vert != null ? o.vert : skinBlood.nearest(point), pw = o.power || 1;   // the flesh gives first
+      if (kind === 'shot') skinBlood.dent(dv, .014, .045); else skinBlood.dent(dv, .016 * Math.min(1.8, pw), .07); }
     if (kind === 'shot') {
       if (p.n === 'head' && !p.cut) { G.cons = 0; hurt(1e3); }   // through the brain: lights out, no reflexes
       else if (!p.cut) hurt(DMG[p.n] || 11);
@@ -1080,11 +1192,13 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
      to the blade wherever the knife is pulled (sideways or up drags him by it; along its own line it slides out). */
   const STAB_DMG = { head: 1e3, jaw: 20, chest: 34, belly: 30, pelvis: 22 };
   function stab(point, dir, o = {}) {
+    provoke('stab');
     G.settle = 0; wake();
     const nn = G.near(point), p = nn && nn.d < .06 ? P[nn.body.part.n] : partAt(point), b = nn && nn.d < .06 ? nn.body : P[ragName(p.n)].b;
     const wasUp = G.mode === 'idle' || G.mode === 'stumble';
     if (!p.cut) { if (p.n === 'head') { G.cons = 0; hurt(1e3); } else hurt((STAB_DMG[p.n] || 12) * (o.power || 1)); }
     const nrm = dir.clone().negate();
+    skinBlood.dent(o.vert != null ? o.vert : skinBlood.nearest(point), .018, .05);
     const w = addWound(point, nrm, p, o.vert, false, { dir: o.edge || v(0, 1, 0), len: .03 });
     blood.burst(point, nrm, 26, .55);
     skinBlood.soak && w.vert != null && skinBlood.splash(w.vert, .05, 1.6);
@@ -1186,7 +1300,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   function stump(body, atW, nW, r, part) {
     const lp = new CANNON.Vec3(); body.pointToLocalFrame(new CANNON.Vec3(atW.x, atW.y, atW.z), lp);
     const ln = new CANNON.Vec3(); body.vectorToLocalFrame(new CANNON.Vec3(nW.x, nW.y, nW.z), ln);
-    const s = { body, lp, ln, r, t: 0, drip: 0, riv: 0, vert: skinBlood.nearest(atW), part };
+    const s = { body, lp, ln, r, t: 0, drip: 0, riv: 0, vert: skinBlood.nearest(atW), part, jet: 0,
+      artery: /^(head|jaw|chest|belly|pelvis|ua|ul|ll)/.test(part) && r > .02 };   // carotid, subclavian/brachial, femoral, aorta
     STUMPS.push(s); if (STUMPS.length > 40) STUMPS.shift(); return s;
   }
   const RAD = { jaw: .03, pelvis: .09, belly: .08, chest: .085, head: .045, uaL: .036, uaR: .036, laL: .028, laR: .028, handL: .024, handR: .024, ulL: .055, ulR: .055, llL: .04, llR: .04, footL: .03, footR: .03 };
@@ -1332,7 +1447,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     }
     skinBlood.rebuild();
     if (res.edge) skinBlood.soak(res.edge, 1.4, 3);   // the skin around a cut is soaked
-    sfx.splat(); sfx.slice();
+    sfx.splat(1.2); sfx.slice(1.1); if (Math.random() < .8) sfx.bone();
     // what it does to him
     if (head || P.head.cut || P.chest.cut) { hurt(1e3); G.cons = 0; }
     else if (torso) { hurt(45); G.cons -= .5; }
@@ -1436,7 +1551,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     stump(body, B, dir, Math.max(.015, R * .6), part);
     blood.burst(F, dir.clone().negate(), 40 + R * 600, .8); blood.burst(B, dir, 90 + R * 1200, 2.2);
     if (gore) { gore.gibs(B, dir, Math.round(6 + R * 120), 1.2); if ((part === 'belly' || part === 'pelvis') && R > .03) gore.guts(body, F, dir.clone().negate().add(v(0, -.5, 0)).normalize(), G); }
-    sfx.splat(); sfx.flesh();
+    sfx.splat(1.2); sfx.flesh(1.2); sfx.bone();
     if (part === 'head' || part === 'jaw' && R > .04 || part === 'chest' && R > .03) { hurt(1e3); G.cons = 0; }
     else if (torsoN(part)) { hurt(35 + R * 600); G.cons -= .5; }
     else { hurt(15); G.cons -= .2; }
@@ -1475,6 +1590,21 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       s.riv += dt * flow * 3 * (.3 + pump); while (s.riv >= 1) { s.riv--; skinBlood.feed(s.vert, rnd(.4, .8)); }
       if (at.y < .35) blood.poolGrow(s, at.x, at.z, dt * .009 * flow * (.3 + pump) * Math.min(2, s.r / .03));
       if (attached) loss += 3.2 * flow * pump * Math.min(2, s.r / .035);
+      // a cut artery: a pulsing jet with every heartbeat, strong at first and weakening as the pressure drops
+      if (s.artery && attached) {
+        const press = Math.exp(-s.t / 11) * (G.health > 0 ? 1 : Math.max(0, 1 - deadT / 3));
+        if (press > .03) {
+          const ph = s.t * rate, sharp = Math.pow(Math.max(0, Math.sin(ph * Math.PI)), 10);   // the beat: a hard squirt, then a dribble
+          s.jet += dt * 260 * sharp * press;
+          while (s.jet >= 1) {
+            s.jet--;
+            const spd = (1.4 + 4.2 * press) * (.75 + .25 * sharp);
+            blood.emit(at.clone(), nn.clone().multiplyScalar(spd).add(v(rnd(-.12, .12), rnd(-.05, .15), rnd(-.12, .12)).multiplyScalar(spd * .4)), rnd(.0035, .006));
+          }
+          const beatN = Math.floor(ph); if (beatN !== s.beatN) { s.beatN = beatN; if (press > .25) sfx.squirt && sfx.squirt(press); }
+          loss += 5 * press;
+        }
+      }
     }
     if (G.health > 0 && loss > 0) hurt(loss * dt);
   }
@@ -1494,6 +1624,9 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     con.collideConnected = false;
     world.addConstraint(con);
     grab = { con, p: b.part, target: point.clone() };
+    // the throat: the neck between the jaw and the top of the chest
+    { const hp = P.head.b.position, cp = P.chest.b.position; const n = b.part.n;
+      grab.throat = (n === 'head' && point.y < hp.y - .04) || n === 'jaw' || (n === 'chest' && point.y > cp.y + .11); }
     setGrabForce(G.mode === 'rag' ? GRAB_DOWN : GRAB_UP);
     downT = 0;
     if (G.mode === 'rag') sfx.grunt();
@@ -1505,6 +1638,15 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     target.x = clamp(target.x, -ROOM + .2, ROOM - .2); target.z = clamp(target.z, -ROOM + .2, ROOM - .2); target.y = Math.min(target.y, 2.6);
     grab.target.copy(target);
   }
+  // let go with a throw: he flies with the hand (the part you held most, the rest of him following)
+  function fling(vel) {
+    const sp = vel.length(); if (sp < 1.4) return;
+    if (G.mode !== 'rag') fall(.4);
+    const held = grab && grab.con.bodyA;
+    for (const b of OWN.bodies) { const k = b === held ? 1 : .7; b.velocity.x = b.velocity.x * (1 - k) + vel.x * k; b.velocity.y = b.velocity.y * (1 - k) + vel.y * k; b.velocity.z = b.velocity.z * (1 - k) + vel.z * k; }
+    if (sp > 3) sfx.grunt();
+  }
+  G.fling = fling;
   function release() {
     if (!grab) return;
     world.removeConstraint(grab.con); world.removeBody(kin);
@@ -1513,6 +1655,11 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   let pullT = 0;
   function steerGrab(dt) {
     if (!grab || dt <= 0) return;
+    // held by the throat: he chokes, claws at the hand, and passes out in a few seconds
+    if (grab.throat) {
+      grab.chokeT = (grab.chokeT || 0) + dt;
+      if (G.health > 0) { G.cons -= dt * .32; if (G.cons < .2 && G.mode !== 'rag') { G.why = 'choked out'; fall(.2); } if (Math.random() < dt * 1.2) sfx.grunt(); if (Math.random() < dt * 3) { react('laL', v(0, 1, 0), .6); react('laR', v(0, 1, 0), .6); } }
+    }
     setGrabForce(G.mode === 'rag' ? GRAB_DOWN : GRAB_UP);
     if (G.mode !== 'rag') {
       // a pull on a standing man goes into his balance: he leans and steps toward it, and if he can't keep up, over he goes

@@ -60,7 +60,7 @@
   }
   }
 
-  const sfx = makeAudio({ outdoor: FARM, v: '0.11.0' });
+  const sfx = makeAudio({ outdoor: FARM, v: '0.12.0' });
   const PH = makePhysics(scene, ROOM, MAP);
   const farm = FARM ? buildFarm(scene, PH, renderer) : null;
   if (FARM) {
@@ -480,6 +480,8 @@
     const r = new THREE.Raycaster(origin, dir.clone().normalize(), 0, 30);
     scene.updateMatrixWorld();
     const hits = r.intersectObjects(guys.map(g => g.skin), false), h = hits[0];
+    gore.shoot(origin, dir.clone().normalize(), h ? h.distance : 30);
+    alarm(origin, .14);   // the gunshot itself   // a chunk of gore in the way gets blown about
     if (!h) { blood.wallHit && blood.wallHit(origin, dir); return null; }
     const g = h.object.userData.guy, o = { kind: 'shot', vert: h.face.a };
     const ex = hits.find(k => k.object === h.object && k.distance > h.distance + .03);
@@ -501,6 +503,16 @@
   const togglePanel = () => { $('panel').classList.toggle('open'); $('tune').classList.toggle('on', $('panel').classList.contains('open')); };
   $('reset').onclick = reset; $('slow').onclick = toggleSlow; $('xray').onclick = nextLayer; $('mute').onclick = mute; $('tune').onclick = togglePanel;
   // maps: switching rebuilds the world, so it reloads with the other map
+  // the mic: your voice reaches the dummies near you (loudness only)
+  const mic = makeMic(), micBtn = $('mic');
+  const micShow = () => { micBtn.textContent = mic.on ? 'MIC ON' : mic.error ? 'MIC BLOCKED' : 'MIC OFF'; micBtn.classList.toggle('live', mic.on); };
+  micBtn.onclick = async () => { if (mic.on) mic.stop(); else await mic.start(); micShow(); };
+  mic.resume().then(() => setTimeout(micShow, 300));
+  let heardT = 0;
+  function listen(dt) {
+    const l = mic.update(dt); heardT -= dt;
+    if (l > .18 && heardT <= 0) { heardT = .45; for (const g of guys) g.hear(l); }
+  }
   $('map').textContent = FARM ? 'MAP: FARM' : 'MAP: ROOM';
   $('map').onclick = () => { const next = FARM ? 'room' : 'farm'; try { localStorage.setItem('malform.map', next); } catch (e) {}
     const u = new URL(location.href); u.searchParams.set('map', next); location.href = u; };
@@ -518,6 +530,8 @@
 
   /* ---------- VR ---------- */
   const vr = makeVR({ renderer, scene, camera, ROOM, PH, sfx, blood, gore, guys: () => guys, shootRay, gashWorld, reset: () => reset(), slow: () => toggleSlow(), sun });
+  const player = makePlayer({ scene, camera, sfx, blood, gore, PH, R: vr, gun: vr.gun, knife: vr.knife, guys: () => guys });
+  vr.player = player;
 
   /* ---------- settings panel ---------- */
   const SL = [
@@ -609,6 +623,29 @@
     $('dbgText').textContent = rows.join('\n');
   }
 
+  // everyone sees what happens to everyone else: deaths, limbs coming off, a man torn open, gunfire
+  const headPos = new THREE.Vector3();
+  function playerHead() {
+    if (window.__malform.threatAt) headPos.copy(window.__malform.threatAt);
+    else if (vr.presenting) camera.getWorldPosition(headPos);   // the camera rides in the rig: its world position is the head
+    else headPos.copy(camera.position).setY(Math.min(camera.position.y, 1.7));
+    return headPos;
+  }
+  function alarm(p, k, except) { for (const o of guys) if (o !== except) o.witness(p, k); }
+  function witnesses() {
+    const hp = playerHead();
+    for (const g of guys) {
+      if (!g.threat) g.threat = new THREE.Vector3(); g.threat.copy(hp); g.canFight = vr.presenting;
+      const c = g.P.chest.b.position, at = new THREE.Vector3(c.x, c.y, c.z);
+      const cuts = Object.values(g.P).filter(p => p.cut).length;
+      if (g._seen === undefined) { g._seen = { hp: g.health, cuts }; continue; }
+      const s = g._seen;
+      if (s.hp > 0 && g.health <= 0) alarm(at, 1, g);
+      else if (cuts > s.cuts) alarm(at, .8, g);
+      else if (s.hp - g.health > 18) alarm(at, .35, g);
+      s.hp = g.health; s.cuts = cuts;
+    }
+  }
   const hpEl = $('hp'), stEl = $('state');
   let lastLabel = '';
   function frame(dt) {
@@ -624,6 +661,7 @@
     for (const g of guys) g.pre(sdt);
     PH.step(sdt);
     for (const g of guys) { g.post(sdt); g.skinBlood.update(sdt); g.stencil.geometry = g.skin.geometry; }
+    witnesses(); listen(dt);
     if (sel) {
       const p = sel.P.pelvis.jw;
       if (follow) focus.lerp(tmp.set(p.x, Math.max(.45, p.y * .75 + .3), p.z), 1 - Math.exp(-3 * dt));
@@ -646,7 +684,7 @@
     frameMs = frameMs * .9 + (performance.now() - t0) * .1;
   }
   window.__malform = {
-    ready: false, MAP, farm, renderer, sfx, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, gashWorld, shootRay, gore, scene,
+    ready: false, player, threatAt: null, reset: () => reset(), mic, MAP, farm, renderer, sfx, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, gashWorld, shootRay, gore, scene,
     get vr() { return vr; },
     get sel() { return sel; }, set sel(g) { sel = g; },
     advance(seconds) { for (let t = 0; t < seconds - 1e-9; t += 1 / 60) frame(1 / 60); },

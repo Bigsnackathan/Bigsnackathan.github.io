@@ -33,12 +33,66 @@ function makeGore(scene, PH, blood, sfx) {
           g.v.y *= -.18; g.v.x *= .55; g.v.z *= .55; g.w.multiplyScalar(.5);
           if (g.v.lengthSq() < .01) g.rest = true;
         }
-        for (const ax of ['x', 'z']) if (Math.abs(g.p[ax]) > 3.58) { g.p[ax] = Math.sign(g.p[ax]) * 3.58; g.v[ax] *= -.3; }
+        const L = PH.ROOM - .02; for (const ax of ['x', 'z']) if (Math.abs(g.p[ax]) > L) { g.p[ax] = Math.sign(g.p[ax]) * L; g.v[ax] *= -.3; }
       }
       GI.setMatrixAt(n, M.compose(g.p, g.q, S.set(g.s, g.s, g.s)));
       GI.setColorAt(n, g.c); n++;
     }
     GI.count = n; GI.instanceMatrix.needsUpdate = true; if (GI.instanceColor) GI.instanceColor.needsUpdate = true;
+  }
+
+  // anything that moves through the gore (a hand, a foot, a bullet's wake) knocks it about: v is the mover's velocity
+  function poke(p, v, r) {
+    let n = 0;
+    for (const g of GIBS.concat(CAS)) {
+      const d = g.p.distanceTo(p); if (d > r + g.s) continue;
+      g.rest = false; g.landed = g.landed && v.length() < 2;
+      g.v.copy(v).multiplyScalar(rnd(.8, 1.3)).add(new V3(rnd(-.3, .3), rnd(.2, .8), rnd(-.3, .3)).multiplyScalar(Math.min(2, v.length())));
+      g.w.set(rnd(-15, 15), rnd(-15, 15), rnd(-15, 15)); n++;
+    }
+    return n;
+  }
+  // a bullet hits the nearest chunk along its path (before maxD): it is blown away with a little spray
+  function shoot(o, dir, maxD) {
+    let best = null, bd = maxD;
+    const t = new V3();
+    for (const g of GIBS) {
+      t.copy(g.p).sub(o); const along = t.dot(dir); if (along < 0 || along > bd) continue;
+      if (t.addScaledVector(dir, -along).length() < Math.max(.02, g.s * 1.8)) { bd = along; best = g; }
+    }
+    if (!best) return null;
+    poke(best.p, dir.clone().multiplyScalar(7), best.s * 2.5);
+    blood.burst(best.p, dir, 6, .25); sfx.flesh(.5);
+    return bd;
+  }
+
+  /* ---------- spent brass: every shot throws a 9 mm casing out of the port; they stay where they land ---------- */
+  const MAXC = 160, CAS = []; let ci = 0;
+  const casG = new THREE.CylinderGeometry(.0049, .0049, .0192, 10); casG.rotateX(Math.PI / 2);
+  const CI = new THREE.InstancedMesh(casG, new THREE.MeshStandardMaterial({ color: 0xc9a14a, metalness: .85, roughness: .3 }), MAXC);
+  CI.frustumCulled = false; CI.count = 0; CI.castShadow = true; scene.add(CI);
+  function casing(p, v) {
+    const c = { p: p.clone(), v: v.clone(), q: new THREE.Quaternion().setFromEuler(new THREE.Euler(rnd(0, 6), rnd(0, 6), rnd(0, 6))), w: new V3(rnd(-30, 30), rnd(-30, 30), rnd(-30, 30)), s: .006, rest: false, landed: false, brass: true };
+    if (CAS.length < MAXC) CAS.push(c); else { CAS[ci] = c; ci = (ci + 1) % MAXC; }
+  }
+  function updateCas(dt) {
+    let n = 0;
+    for (const c of CAS) {
+      if (!c.rest) {
+        c.v.y -= 9.82 * dt; c.p.addScaledVector(c.v, dt);
+        dq.setFromEuler(new THREE.Euler(c.w.x * dt, c.w.y * dt, c.w.z * dt)); c.q.premultiply(dq);
+        const gy = PH.groundY(c.p.x, c.p.z, c.p.y) + .005;
+        if (c.p.y < gy) {
+          c.p.y = gy;
+          if (Math.abs(c.v.y) > .7) sfx.tink && sfx.tink(Math.abs(c.v.y));
+          c.v.y *= -.35; c.v.x *= .6; c.v.z *= .6; c.w.multiplyScalar(.6);
+          if (c.v.lengthSq() < .004) { c.rest = true; c.q.setFromEuler(new THREE.Euler(0, rnd(0, 6), Math.PI / 2)); }   // lying on its side
+        }
+        const L = PH.ROOM - .02; for (const ax of ['x', 'z']) if (Math.abs(c.p[ax]) > L) { c.p[ax] = Math.sign(c.p[ax]) * L; c.v[ax] *= -.4; }
+      }
+      CI.setMatrixAt(n++, M.compose(c.p, c.q, S.set(1, 1, 1)));
+    }
+    CI.count = n; CI.instanceMatrix.needsUpdate = true;
   }
 
   /* ---------- intestines: a physical rope that spills out of a torso cut ---------- */
@@ -97,11 +151,11 @@ function makeGore(scene, PH, blood, sfx) {
     return g;
   }
 
-  function update(dt) { if (dt <= 0) return; updateGibs(dt); updateRopes(dt); }
+  function update(dt) { if (dt <= 0) return; updateGibs(dt); updateCas(dt); updateRopes(dt); }
   function clear(owner) {
     for (let i = ROPES.length - 1; i >= 0; i--) if (!owner || ROPES[i].owner === owner) { killRope(ROPES[i]); ROPES.splice(i, 1); }
     for (let i = STUBS.length - 1; i >= 0; i--) if (!owner || STUBS[i].userData.owner === owner) { STUBS[i].parent && STUBS[i].parent.remove(STUBS[i]); STUBS.splice(i, 1); }
-    if (!owner) { GIBS.length = 0; gi = 0; GI.count = 0; }
+    if (!owner) { GIBS.length = 0; gi = 0; GI.count = 0; CAS.length = 0; ci = 0; CI.count = 0; }
   }
   // compile every gore shader up front, so the first cut doesn't stall while they compile (worst on a headset)
   function warm(renderer, camera) {
@@ -111,5 +165,5 @@ function makeGore(scene, PH, blood, sfx) {
     tmp.traverse(m => { if (m.isMesh) m.castShadow = true; });
     scene.add(tmp); renderer.compile(scene, camera); scene.remove(tmp);
   }
-  return { gibs, guts, boneStub, update, clear, warm, GIBS, ROPES };
+  return { gibs, guts, boneStub, update, clear, warm, poke, shoot, casing, GIBS, ROPES, CAS };
 }

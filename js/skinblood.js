@@ -35,10 +35,19 @@ function makeSkinBlood(mesh, blood) {
 
   // the skin shader: blood colour where there is blood, wet and glossy, darker where it's thick
   const m = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+  // dents: flesh and cloth give under an impact (a punch, a bullet, a blade) and spring back, before anything tears.
+  // Up to 8 at once, in the body's own (bind) space so they move with him: xyz = centre, w = depth; DR = radius
+  const DENT = [], DR = [], DT = [];
+  for (let i = 0; i < 8; i++) { DENT.push(new THREE.Vector4(0, 0, 0, 0)); DR.push(.05); DT.push(9); }
+  let dentI = 0;
+  mesh.userData.dentU = { dents: DENT, dentR: DR };   // the outline dents with the flesh
   m.onBeforeCompile = sh => {
+    sh.uniforms.dents = { value: DENT }; sh.uniforms.dentR = { value: DR };
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float blood;\nattribute float bruise;\nattribute float cloth;\nvarying float vBlood;\nvarying float vBruise;\nvarying float vCloth;\nvarying vec3 vBind;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlood = blood; vBruise = bruise; vCloth = cloth; vBind = position;');
+      .replace('#include <common>', '#include <common>\nattribute float blood;\nattribute float bruise;\nattribute float cloth;\nvarying float vBlood;\nvarying float vBruise;\nvarying float vCloth;\nvarying vec3 vBind;\nuniform vec4 dents[8];\nuniform float dentR[8];')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+vBlood = blood; vBruise = bruise; vCloth = cloth; vBind = position;
+for (int i = 0; i < 8; i++) { vec3 dd = position - dents[i].xyz; float r = dentR[i]; float f = exp(-dot(dd, dd) / (r * r)); transformed += objectNormal * dents[i].w * f; }   // this model's normals point inward`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vBlood;\nvarying float vBruise;\nvarying float vCloth;\nvarying vec3 vBind;\nfloat hsh(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }')
       .replace('#include <color_fragment>', `#include <color_fragment>
@@ -120,8 +129,17 @@ function makeSkinBlood(mesh, blood) {
   }
   const D = new V3();
   let bruT0 = 0;
+  // an impact at vertex v: depth in metres, radius in metres
+  function dent(v, depth, radius) {
+    if (v == null || !g) return;
+    const P = g.attributes.position, i = dentI++ % 8;
+    DENT[i].set(P.getX(v), P.getY(v), P.getZ(v), 0); DENT[i].d0 = depth; DR[i] = radius; DT[i] = 0;
+  }
   function update(dt) {
     if (dt <= 0) return;
+    for (let i = 0; i < 8; i++) if (DT[i] < 2) { DT[i] += dt; const t = DT[i], k = Math.min(1, t / .025);   // pushed in fast, wobbles back out
+      DENT[i].w = (DENT[i].d0 || 0) * k * Math.exp(-t * 7) * Math.cos(Math.max(0, t - .025) * 22); }
+      else DENT[i].w = 0;
     cache.clear();
     if (bruising && (bruT0 += dt) > .1) {   // bruises come up over a few seconds
       let any = false;
@@ -196,5 +214,5 @@ function makeSkinBlood(mesh, blood) {
     attr.needsUpdate = true;
   }
   function clear() { amt.fill(0); bru.fill(0); bruT.fill(0); bAttr.needsUpdate = true; RIV.length = 0; attr.needsUpdate = true; }
-  return { feed, splash, soak, bruise, nearest, update, clear, RIV, rebuild: () => bind(mesh.geometry) };
+  return { feed, splash, soak, bruise, nearest, update, clear, dent, RIV, rebuild: () => bind(mesh.geometry) };
 }

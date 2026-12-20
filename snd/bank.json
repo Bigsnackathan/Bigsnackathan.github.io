@@ -117,5 +117,28 @@
 "drip0",
 "drip1",
 "drip2"
+],
+"beg": [
+"beg0",
+"beg1",
+"beg2",
+"beg3",
+"beg4",
+"beg5"
+],
+"scream": [
+"scream0",
+"scream1",
+"scream2"
+],
+"panic": [
+"panic0",
+"panic1",
+"panic2",
+"panic3",
+"panic4",
+"panic5",
+"panic6",
+"panic7"
 ]
 }

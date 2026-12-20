@@ -141,5 +141,5 @@ function makePhysics(scene, ROOM, map) {
     stats.ms = stats.ms * .9 + (performance.now() - t0) * .1;
     stats.contacts = world.contacts.length;
   }
-  return { world, M, step, groundY, surfaceAt, nearestWall, stats, BOXES, RAMP, add, solid, solidM, cylinder, CYLS };
+  return { ROOM, world, M, step, groundY, surfaceAt, nearestWall, stats, BOXES, RAMP, add, solid, solidM, cylinder, CYLS };
 }
