@@ -107,7 +107,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
   /* ---------- state ---------- */
   const G = { mode: 'idle', health: 100, cons: 1, t: 0, wounds: [], P, grip: [.45, .45], kills: 0, mu: 1, fat: 0, limp: {}, effort: 0, model };
   const com = new V3(), vel = new V3(), feet = [new V3(), new V3()];
-  let heading = 0, step = null, balance = 1, crouch = 0, calmT = 0, lastFoot = 1;
+  let heading = 0, step = null, balance = 1, crouch = 0, calmT = 0, lastFoot = 1, turn = null;
+  const PINS = [];   // knives stuck in him
   const jerk = { x: 0, z: 0, vx: 0, vz: 0, hx: 0, hz: 0, hvx: 0, hvz: 0, tw: 0, vtw: 0 };
   const armT = [new V3(), new V3()], armInit = [false, false];
   let downT = 0, wait = 3, deadT = 0, stillT = 0, grab = null;
@@ -117,7 +118,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     G.mode = 'idle'; G.health = 100; G.cons = 1; G.t = 0; G.mu = 1;
     // nothing from before carries over: every balance timer, reflex and leftover state starts clean
     devT = 0; tiltT = 0; tipT = 0; pullT = 0; bumpT = 0; downT = 0; stillT = 0; calmT = 0;
-    roll = null; brace = null; rise = null; step = null; sleeping = false; G.why = ''; G.lying = null; wobPh = rnd(0, 6.3);
+    roll = null; brace = null; rise = null; step = null; sleeping = false; G.why = ''; G.lying = null; wobPh = rnd(0, 6.3); turn = null;
+    while (PINS.length) unstab(PINS[0], false, true);
     G.settle = 1.2;   // a moment to settle on his feet after spawning: only a real hit can put him down in it
     for (const w of G.wounds) w.mesh.parent && w.mesh.parent.remove(w.mesh);
     G.wounds.length = 0;
@@ -186,6 +188,14 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       vel.addScaledVector(accL, dt);
       vel.multiplyScalar(Math.exp(-(stumbling ? 1.7 * CFG.balance : 4) * dt));
       if (stumbling) { const wob = (1.15 - balance) * 2.4; vel.x += Math.sin(G.t * 2.3 + wobPh) * wob * dt; vel.z += Math.cos(G.t * 1.7 + wobPh * 1.3) * wob * dt; }
+      // shot: the hit twists him round; he staggers round and round, his feet chasing his turning body
+      if (turn && stumbling) {
+        heading += turn.w * dt; turn.t -= dt;
+        const lt = v(Math.cos(heading), 0, -Math.sin(heading));
+        vel.addScaledVector(lt, turn.w * .2 * dt);   // the turn carries him round in a circle
+        balance -= Math.abs(turn.w) * .018 * dt; balance = Math.max(balance, turn.t > .3 ? .12 : -1);   // he keeps his feet while he turns, then goes
+        turn.w *= Math.exp(-dt * turn.k);
+      }
       com.addScaledVector(vel, dt);
       const lim = ROOM - .35;
       for (const ax of ['x', 'z']) if (Math.abs(com[ax]) > lim) { com[ax] = Math.sign(com[ax]) * lim; vel[ax] *= -.35; balance -= .15; }
@@ -222,7 +232,8 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
       if (stumbling) {
         balance -= dt * (.012 + Math.max(0, 70 - G.health) * .0022 + (1 - G.cons) * .08);
         calmT = speed < .22 ? calmT + dt : 0;
-        if (calmT > 1.6 && balance > .25 && G.health > 45) G.mode = 'idle';
+        if (calmT > 1.6 && balance > .25 && G.health > 45 && !turn) G.mode = 'idle';
+        if (turn && turn.t <= 0) { const f = turn.fall; turn = null; if (f && G.settle <= 0) { G.why = 'spun out'; fall(.6); return false; } }
       } else {
         balance = Math.min(1, balance + dt * .12);
         if (G.health < 55 && Math.random() < dt * (55 - G.health) * .006) { G.mode = 'stumble'; calmT = 0; }
@@ -574,6 +585,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     // Blacktop's toRag: the top of the body is carried the way he was going
     const h = Math.hypot(vel.x, vel.z), dx = h > .01 ? vel.x / h : 0, dz = h > .01 ? vel.z / h : 0, k = pw === undefined ? .35 : pw;
     for (const n of RAGN) { const b = P[n].b, tp = (TOPP[n] || 0) * k; b.velocity.x += dx * tp; b.velocity.z += dz * tp; }
+    if (turn) { const w = turn.w * .8; for (const n of RAGN) { const b = P[n].b, rx = b.position.x - com.x, rz = b.position.z - com.z; b.velocity.x += -w * rz; b.velocity.z += w * rx; } turn = null; }
     frx = G.health > 0 && G.cons > .4 ? { t: 0, dur: rnd(.7, 1.05) } : null;
     downT = 0; stillT = 0; wait = rnd(2.8, 4.5);
     if (G.health > 0) sfx.grunt();
@@ -1013,7 +1025,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
         blood.burst(o.exit, dir, p.n === 'head' ? 90 : 50, 1.5);
         blood.mist(o.exit, dir, p.n === 'head' ? 70 : 40, 1);   // the fine red mist out of the back
       } else blood.burst(point, dir, 40, 1);
-      if (p.n === 'head') G.cons -= .7;
+      if (p.n === 'head') { G.cons -= .7; sfx.bone(); }
       sfx.flesh();
     } else {
       // a punch bruises: harder hits, bigger and darker bruises
@@ -1041,6 +1053,14 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     const imp = dir.clone().multiplyScalar(P[rn].m * (kind === 'punch' ? 1.6 : .8) * (G.mode === 'rag' ? 2.4 : 1) * (o.power || 1));
     b.applyImpulse(new CANNON.Vec3(imp.x, imp.y, imp.z), new CANNON.Vec3(point.x - b.position.x, point.y - b.position.y, point.z - b.position.z));
     react(rn, push, clamp(power * (p.n === 'head' ? .7 : .38), .2, 1));
+    if (kind === 'shot' && wasUp && G.health > 0) {
+      // the bullet's push off his centre turns him: which way depends on which side it hit
+      const r = point.clone().sub(com).setY(0), tq = r.x * dir.z - r.z * dir.x;
+      const sgn = Math.abs(tq) > .004 ? Math.sign(tq) : (Math.random() < .5 ? -1 : 1);
+      const mag = ({ head: 1, chest: 1, belly: .9, pelvis: .8 }[p.n] || (/^(ul|ll|foot)/.test(p.n) ? .75 : .65)) * rnd(8, 10);
+      turn = { w: (turn ? turn.w * .5 : 0) - sgn * mag, k: rnd(.3, .45), t: rnd(1.5, 2.2), fall: Math.random() < .9 };
+      balance = Math.min(balance, .75);
+    }
     if (G.mode === 'idle' || G.mode === 'stumble') {
       if (G.mode === 'idle') { G.mode = 'stumble'; balance = Math.min(balance, .95); calmT = 0; }
       const luck = rnd(.7, 1.45);   // no two hits land quite the same
@@ -1054,6 +1074,58 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     return p.n;
   }
 
+
+  /* ---------- stabbing ----------
+     The blade goes in and stays in: a slit across the blade, damage by what it reached, and a pin that ties the body
+     to the blade wherever the knife is pulled (sideways or up drags him by it; along its own line it slides out). */
+  const STAB_DMG = { head: 1e3, jaw: 20, chest: 34, belly: 30, pelvis: 22 };
+  function stab(point, dir, o = {}) {
+    G.settle = 0; wake();
+    const nn = G.near(point), p = nn && nn.d < .06 ? P[nn.body.part.n] : partAt(point), b = nn && nn.d < .06 ? nn.body : P[ragName(p.n)].b;
+    const wasUp = G.mode === 'idle' || G.mode === 'stumble';
+    if (!p.cut) { if (p.n === 'head') { G.cons = 0; hurt(1e3); } else hurt((STAB_DMG[p.n] || 12) * (o.power || 1)); }
+    const nrm = dir.clone().negate();
+    const w = addWound(point, nrm, p, o.vert, false, { dir: o.edge || v(0, 1, 0), len: .03 });
+    blood.burst(point, nrm, 26, .55);
+    skinBlood.soak && w.vert != null && skinBlood.splash(w.vert, .05, 1.6);
+    sfx.stab(o.power || 1); if (G.health > 0) sfx.grunt();
+    p.weak = .9;
+    const lb = LIMB(p.n); if (/^arm/.test(lb)) G.limp[lb] = Math.max(G.limp[lb] || 0, 1.4);
+    if (/^(chest|belly|pelvis)$/.test(p.n)) { G.cons -= .12; balance -= .3; }
+    const rn = ragName(p.n), push = dir.clone().setY(0).normalize();
+    react(rn, push, .55);
+    if (wasUp) { if (G.mode === 'idle') { G.mode = 'stumble'; calmT = 0; } vel.addScaledVector(push, .25); }
+    // the pin
+    const kin = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC, collisionFilterGroup: 0, collisionFilterMask: 0 });
+    kin.position.set(point.x, point.y, point.z); world.addBody(kin);
+    const local = new CANNON.Vec3(); b.pointToLocalFrame(new CANNON.Vec3(point.x, point.y, point.z), local);
+    const con = new CANNON.PointToPointConstraint(b, local, kin, new CANNON.Vec3(0, 0, 0), o.force || 650);
+    con.collideConnected = false; world.addConstraint(con);
+    const pin = { con, kin, b, local, part: p.n, wound: w, t: 0 };
+    PINS.push(pin);
+    return pin;
+  }
+  // where the stab point is now, in the world
+  function pinWorld(pin) { const w = new CANNON.Vec3(); pin.b.pointToWorldFrame(pin.local, w); return v(w.x, w.y, w.z); }
+  function movePin(pin, target, dt) {
+    if (dt > 0) pin.kin.velocity.set((target.x - pin.kin.position.x) / dt, (target.y - pin.kin.position.y) / dt, (target.z - pin.kin.position.z) / dt);
+    pin.kin.position.set(target.x, target.y, target.z); pin.t += dt;
+    // a pull on a standing man through the knife unbalances him like a grab
+    if (G.mode !== 'rag') { const e = pinWorld(pin).distanceTo(target); balance -= e * dt * 2.5; if (e > .2) { G.why = 'dragged by the knife'; fall(.3); } }
+  }
+  // out it comes: cleanly along the blade, or ripped out sideways (the slit tears open into a gash)
+  function unstab(pin, rip, quiet) {
+    const i = PINS.indexOf(pin); if (i < 0) return;
+    PINS.splice(i, 1);
+    world.removeConstraint(pin.con); world.removeBody(pin.kin);
+    if (quiet) return;
+    const at = pinWorld(pin), p = P[pin.part];
+    if (rip) { addWound(at, rip.n || v(0, 1, 0), p, null, true, { dir: rip.dir, len: .06 }); blood.burst(at, rip.dir, 45, 1); hurt(8); sfx.splat(.8); }
+    else { blood.burst(at, rip && rip.n || v(0, 1, 0), 18, .5); sfx.flesh(.6); }
+    sfx.slice(.6);
+  }
+  G.bump = bump;
+  G.stab = stab; G.unstab = unstab; G.movePin = movePin; G.pinWorld = pinWorld; G.PINS = PINS;
 
   /* ---------- slicing: cut anywhere ----------
      The blade is a plane. Every body it actually passes through (near where it hit) is split in two along it, whatever
@@ -1260,7 +1332,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     }
     skinBlood.rebuild();
     if (res.edge) skinBlood.soak(res.edge, 1.4, 3);   // the skin around a cut is soaked
-    sfx.flesh(); sfx.flesh();
+    sfx.splat(); sfx.slice();
     // what it does to him
     if (head || P.head.cut || P.chest.cut) { hurt(1e3); G.cons = 0; }
     else if (torso) { hurt(45); G.cons -= .5; }
@@ -1364,7 +1436,7 @@ function makeGuy(model, scene, blood, skinBlood, sfx, ROOM, PH, spawn, ext) {
     stump(body, B, dir, Math.max(.015, R * .6), part);
     blood.burst(F, dir.clone().negate(), 40 + R * 600, .8); blood.burst(B, dir, 90 + R * 1200, 2.2);
     if (gore) { gore.gibs(B, dir, Math.round(6 + R * 120), 1.2); if ((part === 'belly' || part === 'pelvis') && R > .03) gore.guts(body, F, dir.clone().negate().add(v(0, -.5, 0)).normalize(), G); }
-    sfx.flesh(); sfx.flesh();
+    sfx.splat(); sfx.flesh();
     if (part === 'head' || part === 'jaw' && R > .04 || part === 'chest' && R > .03) { hurt(1e3); G.cons = 0; }
     else if (torsoN(part)) { hurt(35 + R * 600); G.cons -= .5; }
     else { hurt(15); G.cons -= .2; }

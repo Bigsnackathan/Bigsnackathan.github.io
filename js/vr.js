@@ -156,48 +156,174 @@ function makeVR(o) {
     return { g, fingers: H.fingers.map(f => f.map(j => ({ j }))), thumb: H.thumb, tips: H.tips, mesh: H.mesh, side, curl: 0 };
   }
   // fingers curl around the handle; a pointing index finger rests on a trigger instead
-  function pose(h, curl, point, trig) {
+  const setFinger = (h, i, c) => { const f = h.fingers[i]; f[0].j.rotation.y = h.side * FING[i].spread * (1 - .8 * Math.max(0, c)); f.forEach((s, k) => s.j.rotation.x = -c * [1.2, 1.35, .95][k]); };
+  const setThumb = (h, c) => { const [t0, t1, t2] = h.thumb; t0.rotation.set(-c * .2, 0, 0); t1.rotation.x = -.1 - c * .4; t2.rotation.x = -.1 - c * .5; };
+  /* fingers: each one closes toward the grip you are squeezing, but physically: it stops where it meets something
+     (a dummy's arm, the table, a wall), so it wraps round what it holds or rests on what it touches; pressed flat on a
+     surface, fingers bend back a little instead of going through. solid(p, r) answers "is there something here". */
+  const FPTS = [];
+  function fingerHits(h, i, c, solid) {
+    if (i < 4) setFinger(h, i, c); else setThumb(h, c);
+    const chain = i < 4 ? h.fingers[i].map(x => x.j) : h.thumb;
+    chain[0].updateMatrixWorld(true);
+    const tip = h.tips[i].getWorldPosition(tv), r = i < 4 ? FING[i].r * .8 : .008;
+    if (solid(tip, r)) return true;
+    return solid(chain[2].getWorldPosition(tv), r * 1.05);
+  }
+  function solveFinger(h, i, want, dt, solid) {
+    const prev = h.fc[i];
+    let c = prev + THREE.MathUtils.clamp(want - prev, -dt * 9, dt * 9);
+    if (c > prev && fingerHits(h, i, c, solid)) {   // closing onto something: find where it touches
+      let lo = prev, hi = c;
+      if (fingerHits(h, i, lo, solid)) hi = lo; else for (let k = 0; k < 5; k++) { const m = (lo + hi) / 2; if (fingerHits(h, i, m, solid)) hi = m; else lo = m; }
+      c = lo; h.touch[i] = 1;
+    } else h.touch[i] = Math.max(0, h.touch[i] - dt * 4);
+    // already in something (it moved into the finger, or the palm is pressed on it): open / bend back until clear
+    for (let k = 0; k < 6 && c > -.35 && fingerHits(h, i, c, solid); k++) c -= .08;
+    h.fc[i] = c;
+    if (i < 4) setFinger(h, i, c); else setThumb(h, c);
+  }
+  function pose(h, curl, point, trig, solid, dt) {
     h.curl += (curl - h.curl) * .4;
-    h.fingers.forEach((f, i) => {
-      const c = i === 0 && point ? .3 + .45 * (trig || 0) : h.curl;
-      f[0].j.rotation.y = h.side * FING[i].spread * (1 - .8 * c);   // fingers come together in a fist
-      f.forEach((s, k) => s.j.rotation.x = -c * [1.2, 1.35, .95][k]);   // closes round a handle ~4 cm thick
-    });
-    const c = h.curl, [t0, t1, t2] = h.thumb;
-    t0.rotation.set(-c * .2, 0, 0); t1.rotation.x = -.1 - c * .4; t2.rotation.x = -.1 - c * .5;   // thumb closes over the fingers
+    h.fc = h.fc || [0, 0, 0, 0, 0]; h.touch = h.touch || [0, 0, 0, 0, 0];
+    if (solid) h.g.updateMatrixWorld(true);
+    for (let i = 0; i < 5; i++) {
+      const want = i === 0 && point ? .3 + .45 * (trig || 0) : h.curl;
+      if (solid) solveFinger(h, i, want, dt, solid);
+      else { h.fc[i] = want; if (i < 4) setFinger(h, i, want); else setThumb(h, want); }
+    }
   }
 
   /* ---------- weapons ---------- */
   const metal = new THREE.MeshStandardMaterial({ color: 0x2b2c2f, metalness: .6, roughness: .35 });
   const steel = new THREE.MeshStandardMaterial({ color: 0xd8dadf, metalness: .95, roughness: .16 });
   const grip = new THREE.MeshStandardMaterial({ color: 0x151515, roughness: .8 });
-  function makeGun() {
-    const g = new THREE.Group();
-    const slide = new THREE.Mesh(new THREE.BoxGeometry(.032, .036, .19), metal); slide.position.set(0, .045, -.06); g.add(slide);
-    const handle = new THREE.Mesh(new THREE.BoxGeometry(.03, .1, .045), grip); handle.position.set(0, -.005, .005); handle.rotation.x = .25; g.add(handle);
-    const guard = new THREE.Mesh(new THREE.BoxGeometry(.008, .008, .05), metal); guard.position.set(0, .012, -.035); g.add(guard);
-    const muzzle = new THREE.Object3D(); muzzle.position.set(0, .05, -.16); g.add(muzzle);
-    const flash = new THREE.Mesh(new THREE.SphereGeometry(.03, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0, depthWrite: false }));
-    flash.position.copy(muzzle.position); flash.scale.set(1, 1, 2.2); g.add(flash);
-    const light = new THREE.PointLight(0xffb45a, 0, 3); light.position.copy(muzzle.position); g.add(light);
-    g.traverse(m => { if (m.isMesh) m.castShadow = true; });
-    scene.add(g);
-    return { kind: 'gun', g, muzzle, flash, light, held: null, v: new V3(), w: new V3(), kick: 0, cool: 0, home: new V3(-.25, 1.02, 1.55) };
+  /* Real-size models from extruded side profiles (mm in, metres out). Local frame for both: forward -Z, up +Y.
+     ext(): a side profile [[z, y], ...] (z forward-negative) extruded across X, centred, with rounded edges. */
+  function ext(pts, depth, bevel, mat, holes, x0) {
+    const sh = new THREE.Shape(pts.map(([z, y]) => new THREE.Vector2(-z / 1000, y / 1000)));
+    for (const h of holes || []) sh.holes.push(new THREE.Path(h.map(([z, y]) => new THREE.Vector2(-z / 1000, y / 1000))));
+    const b = bevel / 1000, g = new THREE.ExtrudeGeometry(sh, { depth: Math.max(1e-4, depth / 1000 - 2 * b), bevelEnabled: b > 0, bevelThickness: b, bevelSize: b, bevelSegments: 2, curveSegments: 6 });
+    g.rotateY(Math.PI / 2); g.translate(-(depth / 1000 - 2 * b) / 2 + (x0 || 0) / 1000, 0, 0);
+    const m = new THREE.Mesh(g, mat); m.castShadow = true; return m;
   }
+  const mm = v => v / 1000;
+  function canvasTex(w, h, draw) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.anisotropy = 4; return t; }
+  // Glock 17 (Gen5): 204 mm long, 138 mm tall, slide 25.5 mm wide; the grip's centre is the origin (where the hand closes)
+  function makeGun() {
+    const g = new THREE.Group(), O = [3, 15];   // profile offset: puts the grip centre at the origin
+    const P = pts => pts.map(([z, y]) => [z - O[0], y - O[1]]);
+    const polymer = new THREE.MeshStandardMaterial({ color: 0x1b1c1e, roughness: .62, metalness: .05 });
+    const stip = canvasTex(256, 256, (c, w, h) => { c.fillStyle = '#808080'; c.fillRect(0, 0, w, h); for (let i = 0; i < 9000; i++) { c.fillStyle = Math.random() < .5 ? '#5a5a5a' : '#a8a8a8'; c.fillRect(Math.random() * w, Math.random() * h, 2, 2); } });
+    stip.wrapS = stip.wrapT = THREE.RepeatWrapping; stip.repeat.set(40, 40);
+    const gripM = new THREE.MeshStandardMaterial({ color: 0x1c1d1f, roughness: .85, bumpMap: stip, bumpScale: .0008 });
+    const slideM = new THREE.MeshStandardMaterial({ color: 0x24262a, roughness: .42, metalness: .55 });
+    const darkM = new THREE.MeshStandardMaterial({ color: 0x0b0b0c, roughness: .6 });
+    const barrelM = new THREE.MeshStandardMaterial({ color: 0x3b3d41, roughness: .3, metalness: .8 });
+    const whiteM = new THREE.MeshBasicMaterial({ color: 0xe8e8e8 });
+    // the slide: flat top with bevelled top edges, a slightly relieved nose
+    const slide = ext(P([[25, 47], [25, 73], [-150, 73], [-157, 69], [-158, 50], [-155, 47]]), 25.5, 2.2, slideM); g.add(slide);
+    // the frame: dust cover with rail, squared trigger guard, raked grip, beavertail, magazine well
+    const frame = ext(P([[24, 47], [-148, 47], [-150, 44], [-150, 34], [-97, 34], [-99, 28], [-100, 9], [-96, 4], [-60, 4], [-45, 7.5],
+      [-37, 12], [-8, -48], [-7, -54], [44, -54], [42, -46], [21, 30], [30, 41], [30, 47]]), 28, 2.5, gripM,
+      [[[-93, 31], [-94, 11], [-90, 8.5], [-60, 8.5], [-44, 12], [-36, 22], [-35, 31]]]);
+    g.add(frame);
+    // magazine floorplate, a little proud of the grip, with the front lip
+    g.add(ext(P([[-9, -54], [-10, -61], [45, -61], [44, -54]]), 30, 1.5, polymer));
+    // rail grooves on the dust cover
+    for (const s of [-1, 1]) { const r = new THREE.Mesh(new THREE.BoxGeometry(.0012, .002, mm(45)), darkM); r.position.set(s * mm(14), mm(39 - O[1]), mm(-125 - O[0])); g.add(r); }
+    // slide serrations, front and rear (Gen5)
+    for (const s of [-1, 1]) for (const [z0, n] of [[15, 9], [-118, 7]]) for (let i = 0; i < n; i++) {
+      const sr = new THREE.Mesh(new THREE.BoxGeometry(.0008, mm(19), mm(1.4)), darkM);
+      sr.position.set(s * mm(12.9), mm(60 - O[1]), mm(z0 - i * 3.2 - O[0])); sr.rotation.x = .12; g.add(sr);
+    }
+    // ejection port (right side) with the barrel hood showing in it
+    const port = new THREE.Mesh(new THREE.BoxGeometry(mm(2), mm(14), mm(46)), darkM); port.position.set(mm(12.4), mm(64 - O[1]), mm(-48 - O[0])); g.add(port);
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(mm(2), mm(10), mm(40)), barrelM); hood.position.set(mm(12.9), mm(64 - O[1]), mm(-47 - O[0])); g.add(hood);
+    // muzzle: the barrel's crown inside the slide's nose
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(mm(6.2), mm(6.2), mm(3), 16), barrelM); crown.rotation.x = Math.PI / 2; crown.position.set(0, mm(60 - O[1]), mm(-157.2 - O[0])); g.add(crown);
+    const bore = new THREE.Mesh(new THREE.CylinderGeometry(mm(4.5), mm(4.5), mm(3.2), 14), darkM); bore.rotation.x = Math.PI / 2; bore.position.set(0, mm(60 - O[1]), mm(-157.4 - O[0])); g.add(bore);
+    // sights: front post with a white dot, rear notch with a white U
+    const fs = new THREE.Mesh(new THREE.BoxGeometry(mm(3.4), mm(5), mm(5)), polymer); fs.position.set(0, mm(75.5 - O[1]), mm(-147 - O[0])); g.add(fs);
+    const fd = new THREE.Mesh(new THREE.CircleGeometry(mm(1.1), 10), whiteM); fd.position.set(0, mm(76.5 - O[1]), mm(-144.4 - O[0])); fd.rotation.y = Math.PI; g.add(fd);
+    for (const s of [-1, 1]) { const rs = new THREE.Mesh(new THREE.BoxGeometry(mm(6), mm(6), mm(7)), polymer); rs.position.set(s * mm(6), mm(76 - O[1]), mm(17 - O[0])); g.add(rs);
+      const ru = new THREE.Mesh(new THREE.PlaneGeometry(mm(1), mm(4)), whiteM); ru.position.set(s * mm(3.5), mm(76 - O[1]), mm(20.6 - O[0])); g.add(ru); }
+    // controls: slide stop lever, takedown lever, magazine release, trigger with its safety blade
+    const ss = new THREE.Mesh(new THREE.BoxGeometry(mm(1.6), mm(4), mm(18)), polymer); ss.position.set(-mm(14.6), mm(44 - O[1]), mm(-38 - O[0])); g.add(ss);
+    for (const s of [-1, 1]) { const td = new THREE.Mesh(new THREE.BoxGeometry(mm(1.4), mm(4.5), mm(7)), polymer); td.position.set(s * mm(14.4), mm(42 - O[1]), mm(-62 - O[0])); g.add(td); }
+    const mr = new THREE.Mesh(new THREE.BoxGeometry(mm(2.4), mm(7), mm(6)), polymer); mr.position.set(-mm(14.6), mm(11 - O[1]), mm(-30 - O[0])); g.add(mr);
+    const trig = ext(P([[-58, 32], [-63, 27], [-66, 20], [-66, 14], [-63, 12.5], [-61.5, 15], [-61, 21], [-58, 27], [-55, 32]]), 6.5, 1.2, polymer); g.add(trig);
+    const blade = ext(P([[-62.5, 25], [-64.6, 19], [-64.6, 15], [-63.4, 15], [-63, 19], [-61.5, 25]]), 7.2, .2, darkM); g.add(blade);
+    // roll marks on the left of the slide
+    const marks = canvasTex(512, 64, (c, w, h) => { c.clearRect(0, 0, w, h); c.fillStyle = 'rgba(190,190,190,.85)'; c.font = 'bold 30px Arial'; c.fillText('17  Gen5     AUSTRIA     9x19', 10, 42); });
+    const mk = new THREE.Mesh(new THREE.PlaneGeometry(mm(78), mm(9.75)), new THREE.MeshBasicMaterial({ map: marks, transparent: true, depthWrite: false }));
+    mk.position.set(-mm(12.8) - .0003, mm(59 - O[1]), mm(-70 - O[0])); mk.rotation.y = -Math.PI / 2; g.add(mk);
+    const muzzle = new THREE.Object3D(); muzzle.position.set(0, mm(60 - O[1]), mm(-160 - O[0])); g.add(muzzle);
+    const flash = new THREE.Mesh(new THREE.SphereGeometry(.03, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0, depthWrite: false }));
+    flash.position.copy(muzzle.position).add(new V3(0, 0, -.02)); flash.scale.set(1, 1, 2.2); g.add(flash);
+    const light = new THREE.PointLight(0xffb45a, 0, 3); light.position.copy(muzzle.position); g.add(light);
+    g.traverse(m => { if (m.isMesh && m !== flash && m !== mk) m.castShadow = true; });
+    scene.add(g);
+    return { kind: 'gun', g, slide, muzzle, flash, light, held: null, v: new V3(), w: new V3(), kick: 0, cool: 0, home: new V3(-.25, 1.02, 1.55) };
+  }
+  // an 8-inch forged chef's knife: ground blade (thick spine, thin edge), bolster, full-tang handle with three rivets.
+  // Local frame: blade forward along -Z, spine toward -X, edge toward +X, flat sides facing ±Y. The handle's centre is the origin.
   function makeKnife() {
     const g = new THREE.Group();
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(.014, .016, .11, 10), grip); handle.rotation.x = Math.PI / 2; g.add(handle);
-    const guardM = new THREE.Mesh(new THREE.BoxGeometry(.05, .01, .012), metal); guardM.position.z = -.058; g.add(guardM);
-    const shape = new THREE.Shape(); shape.moveTo(0, 0); shape.lineTo(.026, 0); shape.lineTo(.02, .14); shape.quadraticCurveTo(.012, .19, 0, .205); shape.lineTo(0, 0);
-    const blade = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: .0035, bevelEnabled: true, bevelThickness: .0012, bevelSize: .0012, bevelSegments: 1 }), steel);
-    blade.rotation.x = -Math.PI / 2; blade.position.set(-.012, -.002, -.062); g.add(blade);
-    const base = new THREE.Object3D(); base.position.set(0, 0, -.07); g.add(base);
-    const tip = new THREE.Object3D(); tip.position.set(0, 0, -.265); g.add(tip);
-    g.traverse(m => { if (m.isMesh) m.castShadow = true; });
+    const handleM = new THREE.MeshStandardMaterial({ color: 0x111214, roughness: .38, metalness: .1 });
+    const rivetM = new THREE.MeshStandardMaterial({ color: 0xc9ccd2, metalness: .95, roughness: .2 });
+    // blade outline (distances in mm): z from the heel (0) to the tip (203); spine height and edge height above/below the line
+    const L = 203, NU = 34, NV = 7;
+    const spineX = u => -12 + 3.5 * Math.pow(u, 3);                       // the spine runs straight, dropping a little to the tip
+    const edgeX = u => { const h = 46 * Math.pow(1 - Math.pow(u, 2.2), .8) * (u > .97 ? (1 - u) / .03 : 1) * (u < .015 ? .82 + 12 * u : 1); return spineX(u) + Math.max(.6, h); };   // the belly curves up to the tip
+    const pos = [], idx = [];
+    const thick = (u, v) => { const sp = 2.4 * (1 - .75 * u); return Math.max(.18, sp * Math.pow(1 - v, 1.4)); };   // v: 0 spine, 1 edge
+    for (const side of [1, -1]) {
+      const base = pos.length / 3;
+      for (let i = 0; i <= NU; i++) { const u = i / NU; for (let j = 0; j <= NV; j++) { const v = j / NV, x = spineX(u) + (edgeX(u) - spineX(u)) * v;
+        pos.push(mm(x), side * mm(thick(u, v) / 2), mm(-(66 + u * L))); } }
+      for (let i = 0; i < NU; i++) for (let j = 0; j < NV; j++) { const a = base + i * (NV + 1) + j, b = a + 1, c = a + NV + 1, d = c + 1;
+        if (side > 0) idx.push(a, c, b, b, c, d); else idx.push(a, b, c, b, d, c); }
+    }
+    // spine strip joining the two faces, and the heel
+    const off = (NU + 1) * (NV + 1);
+    for (let i = 0; i < NU; i++) { const a = i * (NV + 1), c = (i + 1) * (NV + 1); idx.push(a, off + a, c, c, off + a, off + c); }
+    for (let j = 0; j < NV; j++) { const a = j, b = j + 1; idx.push(a, b, off + a, b, off + b, off + a); }
+    const bg = new THREE.BufferGeometry(); bg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); bg.setIndex(idx); bg.computeVertexNormals();
+    const bladeMat = steel.clone(); bladeMat.side = THREE.DoubleSide;
+    const blade = new THREE.Mesh(bg, bladeMat); blade.castShadow = true; g.add(blade);
+    // etched marks near the heel, like the reference
+    const et = canvasTex(256, 64, (c, w, h) => { c.fillStyle = 'rgba(90,92,96,.75)'; c.font = '20px Arial'; c.fillText('FORGED HIGH-CARBON STEEL', 4, 24); c.fillText('8"  /  20cm   CHEF\'S KNIFE', 4, 52); });
+    const etm = new THREE.Mesh(new THREE.PlaneGeometry(mm(38), mm(9.5)), new THREE.MeshBasicMaterial({ map: et, transparent: true, depthWrite: false }));
+    etm.position.set(mm(-4), mm(1.25), mm(-92)); etm.rotation.set(-Math.PI / 2, 0, -Math.PI / 2); g.add(etm);
+    // bolster: steel, flowing from the blade's heel into the handle with a small finger guard below
+    g.add(ext([[-57, 12], [-66, 12.2], [-66, -32], [-61.5, -20], [-57, -11]], 9, 1.5, steel.clone()));
+    g.children[g.children.length - 1].rotation.z = Math.PI / 2;
+    // handle: two black scales on a steel full tang, swelling slightly, the butt hooking down
+    const HP = [[-57, 12], [-30, 12.5], [10, 12.5], [45, 12], [60, 10], [66, 5], [66, -3], [62, -11], [55, -14], [40, -11], [10, -10.5], [-30, -10.5], [-57, -11]];
+    const scales = ext(HP, 21, 4, handleM); scales.rotation.z = Math.PI / 2; g.add(scales);
+    const tang = ext(HP.map(([z, y]) => [z, y * 1.04]), 4, .4, steel.clone()); tang.rotation.z = Math.PI / 2; g.add(tang);
+    for (const z of [-34, 0, 34]) { const r = new THREE.Mesh(new THREE.CylinderGeometry(mm(3.4), mm(3.4), mm(21.6), 14), rivetM); r.position.set(0, 0, mm(z)); g.add(r); }
+    const base = new THREE.Object3D(); base.position.set(mm(6), 0, mm(-75)); g.add(base);
+    const tip = new THREE.Object3D(); tip.position.set(mm(-8), 0, mm(-268)); g.add(tip);
+    g.traverse(m => { if (m.isMesh && m !== etm) m.castShadow = true; });
     scene.add(g);
-    return { kind: 'knife', g, blade, base, tip, held: null, v: new V3(), w: new V3(), cool: 0, lastTip: new V3(), home: new V3(.25, 1.02, 1.55), bloody: 0 };
+    return { kind: 'knife', g, blade, bladeMat, base, tip, held: null, v: new V3(), w: new V3(), cool: 0, lastTip: new V3(), home: new V3(.25, 1.02, 1.55), bloody: 0 };
   }
   const gun = makeGun(), knife = makeKnife(), WEAP = [gun, knife];
+  // a small studio environment for the steel to reflect (metal with nothing to reflect renders black)
+  {
+    const face = (kind) => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d');
+      if (kind === 'top') { x.fillStyle = '#e8eaee'; x.fillRect(0, 0, 64, 64); x.fillStyle = '#ffffff'; x.fillRect(16, 16, 32, 32); }
+      else if (kind === 'bottom') { x.fillStyle = '#1c1c1e'; x.fillRect(0, 0, 64, 64); }
+      else { const gr = x.createLinearGradient(0, 0, 0, 64); gr.addColorStop(0, '#d9dbe0'); gr.addColorStop(.45, '#8c8f96'); gr.addColorStop(.55, '#3a3b3f'); gr.addColorStop(1, '#151517'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64);
+        if (kind === 'box') { x.fillStyle = '#ffffff'; x.fillRect(12, 6, 40, 22); } }
+      return c; };
+    const envT = new THREE.CubeTexture([face('box'), face('side'), face('top'), face('bottom'), face('side'), face('box')]);
+    envT.encoding = THREE.sRGBEncoding; envT.needsUpdate = true;
+    for (const w of WEAP) w.g.traverse(m => { if (m.isMesh && m.material.isMeshStandardMaterial && m.material.metalness > .3) { m.material.envMap = envT; m.material.envMapIntensity = 1; m.material.needsUpdate = true; } });
+    R.envT = envT;
+  }
   // a table to pick them up from
   const table = new THREE.Mesh(new THREE.BoxGeometry(.9, .05, .45), new THREE.MeshStandardMaterial({ color: 0x3a3733, roughness: .8 }));
   table.position.set(0, .975, 1.55); table.receiveShadow = table.castShadow = true;
@@ -277,6 +403,7 @@ function makeVR(o) {
     if (saved.cfg) Object.assign(CFG, saved.cfg);
     for (const h of R.hands) { if (h.grabbed) h.grabbed.release(); h.grabbed = null; h.g.visible = false; }
     for (const w of WEAP) { home(w); w.g.visible = false; } tableG.visible = false;
+    dropHandBodies();
   }
   // testing without a headset: same update, input from R.sim
   R.simulate = on => { if (on) { R.sim = [newState(), newState()]; R.sim.forEach(s => s.ok = true); saved = saved || { pos: camera.position.clone(), quat: camera.quaternion.clone(), shadow: o.sun.shadow.mapSize.x }; perf(true); R.presenting = true; for (const h of R.hands) h.g.visible = true; for (const w of WEAP) w.g.visible = true; tableG.visible = true; } else { R.sim = null; stop(); } return R.sim; };
@@ -288,10 +415,95 @@ function makeVR(o) {
   // pistol: handle along the controller's handle, barrel forward (-Y) and tilted ~35 degrees up towards the thumb, like a real
   // pistol grip; knife: held in the fist, blade out of the top (thumb side), edge facing forward, a little forward of the handle
   const HOLD = {
-    gun: { p: new V3(0, -.014, .006), q: new Q4().setFromEuler(new THREE.Euler(-Math.PI / 2 + .6, 0, 0)) },   // grip rod is raked ~40deg, so pitch the barrel up to level; handle sits in the closed fingers
+    gun: { p: new V3(0, -.014, .02), q: new Q4().setFromEuler(new THREE.Euler(-Math.PI / 2 + .6, 0, 0)) },   // grip rod is raked ~40deg, so pitch the barrel up to level; handle sits in the closed fingers
     knife: { p: new V3(0, -.004, .028), q: new Q4().setFromEuler(new THREE.Euler(-.3, 0, Math.PI / 2)) },
   };
   R.HOLD = HOLD;
+  /* ---------- physical hands (Beyond Sandbox style) ----------
+     Each hand is a physics body that chases the controller by velocity: walls, floors, tables and bodies stop it and
+     get pushed by it. What you see (and what it holds) is that body, not the raw controller. If it gets left too far
+     behind (a teleport, a snap turn) it jumps back. Shapes: the palm, and a sphere for the fingers that folds in as
+     the hand closes. A hand dragging a dummy, or with a knife in someone, passes through what it holds. */
+  const HAND_G = 1;   // the world's statics only collide with group 1
+  function handBody(h) {
+    if (h.body) return h.body;
+    const b = new CANNON.Body({ mass: 3.5, linearDamping: 0, angularDamping: 0, collisionFilterGroup: HAND_G, collisionFilterMask: 1 });
+    b.allowSleep = false;
+    b.material = PH.M.flesh;
+    const fq = h.g.children[0].quaternion, fp = h.g.children[0].position;
+    const toGrip = (x, y, z) => { const v = new V3(x, y, z).applyQuaternion(fq).add(fp); return new CANNON.Vec3(v.x, v.y, v.z); };
+    const cq = new CANNON.Quaternion(fq.x, fq.y, fq.z, fq.w);
+    b.addShape(new CANNON.Box(new CANNON.Vec3(.042, .014, .05)), toGrip(0, 0, .008), cq);
+    b.addShape(new CANNON.Sphere(.024), toGrip(0, 0, -.085));
+    h.fingerOpen = toGrip(0, 0, -.085); h.fingerFist = toGrip(0, -.022, -.045);
+    b.position.copy(h.st.pos); b.quaternion.set(h.st.quat.x, h.st.quat.y, h.st.quat.z, h.st.quat.w);
+    PH.world.addBody(b); h.body = b; b.handOf = h;
+    return b;
+  }
+  let tableBody = null;
+  function dropHandBodies() { for (const h of R.hands) if (h.body) { PH.world.removeBody(h.body); h.body = null; } if (tableBody) { PH.world.removeBody(tableBody); tableBody = null; } }
+  function addTable() {   // the weapon table is solid while you're in VR
+    if (tableBody) return;
+    tableBody = new CANNON.Body({ mass: 0 }); tableBody.addShape(new CANNON.Box(new CANNON.Vec3(.45, .025, .225)));
+    tableBody.position.set(table.position.x, table.position.y, table.position.z); tableBody.material = PH.M.wood; PH.world.addBody(tableBody);
+  }
+  const QE = new Q4(), QB = new Q4();
+  function driveHand(h, dt, sdt) {
+    addTable();
+    const b = handBody(h), s = h.st;
+    const k = sdt > 1e-4 ? sdt : dt;
+    const dx = s.pos.x - b.position.x, dy = s.pos.y - b.position.y, dz = s.pos.z - b.position.z, d = Math.hypot(dx, dy, dz);
+    if (d > .35 || R.jumpHands) {   // left behind: back to the controller
+      b.position.set(s.pos.x, s.pos.y, s.pos.z); b.quaternion.set(s.quat.x, s.quat.y, s.quat.z, s.quat.w); b.velocity.set(0, 0, 0); b.angularVelocity.set(0, 0, 0);
+      h.ghostT = .25;   // it may have landed inside something: not solid until it's clear
+    } else {
+      const vmax = 16, f = Math.min(1, vmax / Math.max(1e-6, d / k));
+      b.velocity.set(dx / k * f, dy / k * f + 9.82 * k, dz / k * f);   // (+g: it isn't meant to fall)
+      QB.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w); QE.copy(s.quat).multiply(QB.invert());
+      if (QE.w < 0) { QE.x = -QE.x; QE.y = -QE.y; QE.z = -QE.z; QE.w = -QE.w; }
+      const sn = Math.hypot(QE.x, QE.y, QE.z), ang = 2 * Math.atan2(sn, QE.w), w = Math.min(40, ang / k) / Math.max(1e-6, sn);
+      b.angularVelocity.set(QE.x * w, QE.y * w, QE.z * w);
+    }
+    // the fingers' sphere folds in as the hand closes
+    const c = THREE.MathUtils.clamp(h.curl, 0, 1); b.shapeOffsets[1].set(h.fingerOpen.x + (h.fingerFist.x - h.fingerOpen.x) * c, h.fingerOpen.y + (h.fingerFist.y - h.fingerOpen.y) * c, h.fingerOpen.z + (h.fingerFist.z - h.fingerOpen.z) * c);
+    b.aabbNeedsUpdate = true;
+    // passes through what it is holding on to
+    h.ghostT = Math.max(0, (h.ghostT || 0) - dt);
+    if (h.ghostT > 0 && h.ghostT < .05 && makeSolid(h)(h.g.position, .05)) h.ghostT = .05;   // still inside: wait
+    b.collisionResponse = !h.grabbed && !(h.holding && h.holding.stuck) && h.ghostT <= 0;
+    // the hand you see is the physical one
+    h.g.position.set(b.position.x, b.position.y, b.position.z); h.g.quaternion.set(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+    h.lag = d;
+    // shoving: a hand pressing into a standing dummy unbalances him (a firm push staggers him, a hard one puts him down)
+    if (b.collisionResponse && !h.holding) {
+      h.shoveT = Math.max(0, (h.shoveT || 0) - dt);
+      for (const c of PH.world.contacts) {
+        const other = c.bi === b ? c.bj : c.bj === b ? c.bi : null;
+        if (!other || !other.owner) continue;
+        const n = c.bi === b ? c.ni : c.ni.negate(new CANNON.Vec3());   // from the hand into him
+        const into = h.vel.x * n.x + h.vel.y * n.y + h.vel.z * n.z;
+        if (into > .5 && h.shoveT <= 0) {
+          other.owner.bump(new V3(n.x, 0, n.z).normalize(), Math.min(2.2, into * .9), other.part);
+          h.shoveT = .25; haptic(h, Math.min(1, into / 3), 40);
+        }
+        break;
+      }
+    }
+  }
+  // is there something solid at p (radius r)? the dummies' bodies, the floor and anything standing on it, the walls, the table
+  function makeSolid(h) {
+    const near = o.guys().filter(g => { const n = g.near(h.g.position); return n && n.d < .3; });
+    const T = table.position, tb = tableG.visible;
+    return (p, r) => {
+      if (p.y - r < PH.groundY(p.x, p.z, p.y + r)) return true;
+      if (Math.abs(p.x) > ROOM - r || Math.abs(p.z) > ROOM - r) return true;
+      if (tb && Math.abs(p.x - T.x) < .45 + r && Math.abs(p.z - T.z) < .225 + r && Math.abs(p.y - T.y) < .025 + r) return true;
+      for (const B of PH.BOXES) if (p.x > B.x0 - r && p.x < B.x1 + r && p.z > B.z0 - r && p.z < B.z1 + r && p.y > (B.y0 || 0) - r && p.y < B.top + r) return true;
+      for (const C of PH.CYLS) if ((p.x - C.x) ** 2 + (p.z - C.z) ** 2 < (C.r + r) ** 2 && p.y > C.y0 - r && p.y < C.top + r) return true;
+      for (const g of near) { const n = g.near(p); if (n && n.d < r) return true; }
+      return false;
+    };
+  }
   function nearestGuy(p, maxD) {
     let best = null;
     for (const g of o.guys()) { const n = g.near(p); if (n && n.d < maxD && (!best || n.d < best.n.d)) best = { g, n }; }
@@ -321,28 +533,32 @@ function makeVR(o) {
       // velocity from recent positions
       h.hist.push([s.pos.clone(), performance.now() / 1000, dt]); if (h.hist.length > 6) h.hist.shift();
       if (h.hist.length > 2) { const a = h.hist[0], b = h.hist[h.hist.length - 1], T = h.hist.slice(1).reduce((t, x) => t + x[2], 0); h.vel.copy(b[0]).sub(a[0]).divideScalar(Math.max(1e-3, T)); }
-      h.g.position.copy(s.pos); h.g.quaternion.copy(s.quat);
+      // throwing speed: the fastest of the last few frames (a throw peaks at the release), with a little help
+      h.throwV = h.throwV || new V3(); h.throwV.copy(h.vel);
+      for (let k = h.hist.length - 5; k < h.hist.length - 1; k++) if (k >= 0) { const q = h.hist[k + 1][0].clone().sub(h.hist[k][0]).divideScalar(Math.max(1e-3, h.hist[k + 1][2])); if (q.lengthSq() > h.throwV.lengthSq()) h.throwV.copy(q); }
+      h.throwV.multiplyScalar(1.25);
+      driveHand(h, dt, sdt);
       h.punchT -= dt;
       // grip: weapons stick to the hand (squeeze again to drop or throw); body parts are held while you squeeze
       const sq = s.squeeze > .55, down = sq && !h.sq, up = !sq && h.sq; h.sq = sq;
       if (down) {
-        if (h.holding) { const w = h.holding; h.holding = null; w.held = null; w.free = true; w.v.copy(h.vel); }
+        if (h.holding) { const w = h.holding; h.holding = null; w.held = null; w.free = true; w.v.copy(h.throwV || h.vel); }
         else {
           const w = WEAP.find(w => !w.held && w.g.position.distanceTo(s.pos) < .17);
-          if (w) { h.holding = w; w.held = h; w.free = false; sfx.thud(1.2); haptic(h, .4, 40); }
+          if (w) { h.holding = w; w.held = h; w.free = false; if (!w.stuck) (w === gun ? sfx.rack() : sfx.draw()); haptic(h, .4, 40); }
           else { const n = nearestGuy(s.pos, .1); if (n) { n.g.grab(n.n.point); h.grabbed = n.g; haptic(h, .6, 50); } }
         }
       }
       if (up && h.grabbed) { h.grabbed.release(); h.grabbed = null; }
       if (h.grabbed) h.grabbed.moveGrab(s.pos.clone());
-      pose(h, Math.max(s.squeeze, h.holding ? 1 : 0, s.trigger * .6), h.holding && h.holding.kind === 'gun', s.trigger);
+      pose(h, Math.max(s.squeeze, h.holding ? 1 : 0, s.trigger * .6), h.holding && h.holding.kind === 'gun', s.trigger, h.holding ? null : makeSolid(h), dt);
       h.g.visible = true;
       // punch: an empty hand moving fast into him
       if (!h.holding && !h.grabbed && h.punchT <= 0) {
         const sp = h.vel.length();
         if (sp > 1.5) {
-          const knuck = tv.set(h.side * -.02, -.055, -.01).applyQuaternion(s.quat).add(s.pos);
-          const n = nearestGuy(knuck, .03);
+          const knuck = tv.set(h.side * -.02, -.055, -.01).applyQuaternion(h.g.quaternion).add(h.g.position);
+          const n = nearestGuy(knuck, .05);
           if (n) {
             const dir = h.vel.clone().normalize();
             n.g.hit(n.n.point, n.n.n, dir, { kind: 'punch', power: THREE.MathUtils.clamp(sp / 3.2, .5, 2.2) });
@@ -359,14 +575,17 @@ function makeVR(o) {
     // weapons
     for (const w of WEAP) {
       w.cool -= dt;
-      if (w.held) {
-        const s = w.held.st, H = HOLD[w.kind];
-        w.g.quaternion.copy(s.quat).multiply(H.q);
-        w.g.position.copy(H.p).applyQuaternion(s.quat).add(s.pos);
+      if (w.stuckIn && !w.held) {
+        const b = w.stuckIn.b, m = new THREE.Matrix4().compose(new V3(b.position.x, b.position.y, b.position.z), new Q4(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w), new V3(1, 1, 1)).multiply(w.stuckIn.rel);
+        m.decompose(w.g.position, w.g.quaternion, new V3());
+      } else if (w.held) {
+        const hg = w.held.g, H = HOLD[w.kind];   // it sits in the physical hand
+        w.g.quaternion.copy(hg.quaternion).multiply(H.q);
+        w.g.position.copy(H.p).applyQuaternion(hg.quaternion).add(hg.position);
       } else if (w.free) {   // dropped or thrown: falls, bounces, comes to rest
         w.v.y -= 9.8 * dt; w.g.position.addScaledVector(w.v, dt);
         const gy = Math.max(PH.groundY(w.g.position.x, w.g.position.z), Math.abs(w.g.position.x - table.position.x) < .45 && Math.abs(w.g.position.z - table.position.z) < .22 ? 1.0 : 0) + .02;
-        if (w.g.position.y < gy) { w.g.position.y = gy; if (w.v.y < -1) sfx.thud(Math.abs(w.v.y)); w.v.y *= -.25; w.v.x *= .6; w.v.z *= .6; if (w.v.lengthSq() < .01) w.free = false; }
+        if (w.g.position.y < gy) { w.g.position.y = gy; if (w.v.y < -1) sfx.clink(Math.abs(w.v.y)); w.v.y *= -.25; w.v.x *= .6; w.v.z *= .6; if (w.v.lengthSq() < .01) w.free = false; }
         for (const ax of ['x', 'z']) if (Math.abs(w.g.position[ax]) > ROOM - .05) { w.g.position[ax] = Math.sign(w.g.position[ax]) * (ROOM - .05); w.v[ax] *= -.3; }
       }
       w.g.updateMatrixWorld(true);
@@ -383,23 +602,48 @@ function makeVR(o) {
     }
     gun.kick *= Math.exp(-dt * 18); gun.flash.material.opacity *= Math.exp(-dt * 40); gun.light.intensity *= Math.exp(-dt * 40);
     if (gun.held && gun.kick > .01) { gun.g.rotateX(gun.kick * .35); gun.g.translateZ(gun.kick * .03); }
-    // knife: the blade slices when swung, stabs when thrust point first
-    if (knife.held || knife.free) {
+    // knife: the blade slices when swung, stabs when thrust point first (and stays in), and sticks if thrown tip-first
+    if (knife.held || knife.free || knife.stuck) {
       const b0 = knife.base.getWorldPosition(new V3()), t1 = knife.tip.getWorldPosition(new V3());
       if (R.turnedNow) { knife.lastTip.copy(t1); R.turnedNow = false; }
       const tipV = t1.clone().sub(knife.lastTip).divideScalar(Math.max(dt, 1e-3)); knife.lastTip.copy(t1);
       const bladeDir = t1.clone().sub(b0), bl = bladeDir.length(); bladeDir.normalize();
-      const sp = tipV.length();
-      if (knife.cool <= 0 && sp > 1.1 && sp < 14) {   // faster than any real swing = a teleport or a snap turn, not a stroke
+      const sp = tipV.length(), edge = new V3(1, 0, 0).applyQuaternion(knife.g.getWorldQuaternion(tq));
+      if (knife.stuck) {
+        const st = knife.stuck, g = st.g, E = g.pinWorld(st.pin);
+        if (!g.PINS.includes(st.pin)) { knife.stuck = null; knife.stuckIn = null; }   // he was reset or the part went away
+        else if (knife.held) {
+          // the stab point slides along the blade; pulled sideways or up, the blade drags him by it
+          const s0 = E.clone().sub(b0).dot(bladeDir), on = b0.clone().addScaledVector(bladeDir, THREE.MathUtils.clamp(s0, 0, bl)), lat = E.clone().sub(on);
+          if (s0 > bl - .004) {   // drawn back out along its own line
+            g.unstab(st.pin, null); knife.stuck = null; knife.stuckIn = null; knife.cool = .35; haptic(knife.held, .5, 40);
+          } else if (lat.length() > .085) {   // wrenched sideways: it tears out
+            g.unstab(st.pin, { dir: lat.clone().normalize().negate(), n: bladeDir.clone().negate() }); knife.stuck = null; knife.stuckIn = null; knife.cool = .35; knife.bloody = 1; haptic(knife.held, 1, 120);
+          } else {
+            g.movePin(st.pin, on, dt);
+            if (knife.held.gp) haptic(knife.held, Math.min(1, lat.length() * 14), 16);
+            st.t += dt; if (st.t > .25 && Math.random() < dt * 3) o.blood.emit && o.blood.emit(E, bladeDir.clone().negate().multiplyScalar(.4), .004);
+          }
+        }
+      } else if (knife.cool <= 0 && sp > 1.1 && sp < 14) {   // faster than any real swing = a teleport or a snap turn, not a stroke
         const skins = o.guys().map(g => g.skin);
         const ray = new THREE.Raycaster(b0, bladeDir, 0, bl);
         let h = ray.intersectObjects(skins, false)[0];
         if (!h) { const back = t1.clone().addScaledVector(tipV, -dt); const d = t1.clone().sub(back), L2 = d.length(); if (L2 > 1e-4) h = new THREE.Raycaster(back, d.normalize(), 0, L2).intersectObjects(skins, false)[0]; }
         if (h) {
           const g = h.object.userData.guy, along = tipV.dot(bladeDir) / sp;
-          if (along > .75) {   // thrust: a stab wound
-            g.hit(h.point, bladeDir.clone().negate(), bladeDir.clone(), { kind: 'shot', vert: h.face.a, power: .6 });
-            knife.cool = .35;
+          if (along > .7) {
+            // point first: a stab. It goes in as far as the thrust carried it and stays in
+            const power = THREE.MathUtils.clamp(sp / 3, .6, 1.6);
+            const pin = g.stab(h.point, bladeDir.clone(), { vert: h.face.a, edge, power, force: knife.held ? 650 : 0 });
+            knife.stuck = { g, pin, t: 0 }; knife.cool = .2; knife.bloody = 1;
+            if (!knife.held) {   // thrown: it sticks in him and rides along with that part
+              const b = pin.b, bm = new THREE.Matrix4().compose(new V3(b.position.x, b.position.y, b.position.z), new Q4(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w), new V3(1, 1, 1));
+              knife.g.position.addScaledVector(bladeDir, Math.min(.06, sp * .01)); knife.g.updateMatrixWorld(true);
+              knife.stuckIn = { b, rel: bm.invert().multiply(knife.g.matrixWorld) };
+              knife.free = false; knife.v.set(0, 0, 0);
+              const ib = new CANNON.Vec3(bladeDir.x * sp * .25, bladeDir.y * sp * .25, bladeDir.z * sp * .25); b.applyImpulse(ib, new CANNON.Vec3(0, 0, 0));
+            }
           } else {
             // a fast, committed swing goes through; a lighter one opens a gash along the blade's path
             R.lastSp = +sp.toFixed(2);
@@ -414,16 +658,25 @@ function makeVR(o) {
             }
           }
           if (knife.held) haptic(knife.held, 1, 90);
-        }
+        } else if (knife.held && sp > 3.2 && (knife.swishT || 0) <= 0) { sfx.swish(sp); knife.swishT = .3; }   // through the air
       }
+      knife.swishT = (knife.swishT || 0) - dt;
+      // a stuck knife that is let go stays in him
+      if (knife.stuck && !knife.held && !knife.stuckIn) {
+        const b = knife.stuck.pin.b, bm = new THREE.Matrix4().compose(new V3(b.position.x, b.position.y, b.position.z), new Q4(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w), new V3(1, 1, 1));
+        knife.g.updateMatrixWorld(true); knife.stuckIn = { b, rel: bm.invert().multiply(knife.g.matrixWorld) }; knife.free = false; knife.v.set(0, 0, 0);
+        knife.stuck.pin.kin.position.copy(knife.stuck.pin.kin.position); knife.stuck.g.movePin(knife.stuck.pin, knife.stuck.g.pinWorld(knife.stuck.pin), 0);
+        knife.stuck.pin.con.equations.forEach(e => { e.maxForce = 0; e.minForce = 0; });   // no hand on it: no pull
+      }
+      if (knife.stuck && knife.held && knife.stuckIn) { knife.stuckIn = null; knife.stuck.pin.con.equations.forEach(e => { e.maxForce = 650; e.minForce = -650; }); }
     }
-    if (knife.bloody > 0) { knife.bloody -= dt * .02; knife.blade.material = knife.bloody > .05 ? bloodySteel : steel; }
+    if (knife.bloody > 0) { knife.bloody -= dt * .02; knife.blade.material = knife.bloody > .05 ? bloodySteel : knife.bladeMat; }
   };
-  const bloodySteel = new THREE.MeshStandardMaterial({ color: 0x5a0a0e, metalness: .7, roughness: .25 });
+  const bloodySteel = new THREE.MeshStandardMaterial({ color: 0x5a0a0e, metalness: .7, roughness: .25, side: THREE.DoubleSide, envMap: R.envT });
   function summon(w, h) {
     for (const x of R.hands) if (x.holding === w) x.holding = null;
     if (h.holding && h.holding !== w) { h.holding.held = null; h.holding.free = true; h.holding.v.set(0, 0, 0); }
-    h.holding = w; w.held = h; w.free = false; haptic(h, .5, 40); sfx.thud(1);
+    h.holding = w; w.held = h; w.free = false; haptic(h, .5, 40); w === gun ? sfx.rack() : sfx.draw();
   }
   R.gun = gun; R.knife = knife;
   return R;

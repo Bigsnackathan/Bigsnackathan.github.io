@@ -1,0 +1,121 @@
+{
+"shot": [
+"shot0",
+"shot1",
+"shot2",
+"shot3"
+],
+"flesh": [
+"flesh0",
+"flesh1",
+"flesh2",
+"flesh3",
+"flesh4",
+"flesh5"
+],
+"bone": [
+"bone0",
+"bone1",
+"bone2"
+],
+"wetbone": [
+"wetbone0",
+"wetbone1",
+"wetbone2"
+],
+"splat": [
+"splat0",
+"splat1",
+"splat2",
+"splat3"
+],
+"stab": [
+"stab0",
+"stab1",
+"stab2"
+],
+"punch": [
+"punch0",
+"punch1",
+"punch2",
+"punch3",
+"punch4",
+"punch5",
+"punch6",
+"punch7",
+"punch8"
+],
+"thud": [
+"thud0",
+"thud1",
+"thud2",
+"thud3",
+"thud4",
+"thud5"
+],
+"stepSand": [
+"stepSand0",
+"stepSand1",
+"stepSand2",
+"stepSand3",
+"stepSand4"
+],
+"stepStone": [
+"stepStone0",
+"stepStone1",
+"stepStone2",
+"stepStone3",
+"stepStone4"
+],
+"grunt": [
+"grunt0",
+"grunt1",
+"grunt2",
+"grunt3",
+"grunt4",
+"grunt5",
+"grunt6",
+"grunt7",
+"grunt8",
+"grunt9"
+],
+"death": [
+"death0",
+"death1",
+"death2",
+"death3",
+"death4",
+"death5",
+"death6"
+],
+"swish": [
+"swish0",
+"swish1",
+"swish2",
+"swish3",
+"swish4"
+],
+"slice": [
+"slice0",
+"slice1",
+"slice2"
+],
+"draw": [
+"draw0",
+"draw1"
+],
+"rack": [
+"rack0",
+"rack1"
+],
+"clink": [
+"clink0",
+"clink1",
+"clink2"
+],
+"drip": [
+"drip0",
+"drip1",
+"drip2"
+]
+}

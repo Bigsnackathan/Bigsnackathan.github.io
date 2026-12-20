@@ -60,7 +60,7 @@
   }
   }
 
-  const sfx = makeAudio();
+  const sfx = makeAudio({ outdoor: FARM, v: '0.11.0' });
   const PH = makePhysics(scene, ROOM, MAP);
   const farm = FARM ? buildFarm(scene, PH, renderer) : null;
   if (FARM) {
@@ -156,6 +156,8 @@
     stencil.raycast = () => {};
     skin.parent.add(stencil);
     for (const o of subs) if (/^(Anatomy|Organ|Circ)/.test(o.name)) { o.renderOrder = 2; for (const m of o.material) insideOnly(m); }
+    // this model's outside is wound as back faces, so its outline draws the other side
+    skin.userData.olFront = true; for (const o of subs) o.userData.olFront = true;
     const sb = makeSkinBlood(skin, blood);
     let g;
     g = makeGuy(model, scene, blood, sb, sfx, ROOM, PH, SPAWN[i % SPAWN.length], { slicer, gore, skin, subs: subSlicers, reveal: () => showLayer() });
@@ -360,6 +362,31 @@
     const half = Math.max(1.5, .0035 * pxPerM(gashCam, .35, W));
     return g.gash([A, mid, B], dir, { poly: slitPoly(line, half), cam: gashCam, W, H: W, center: scr(mid), mid: line });
   }
+  // desktop / phone stab: the knife goes in along the view where you tapped, stays a moment, and is drawn out
+  let deskStab = null;
+  function stabAt(x, y) {
+    const ray = rayAt(x, y), h = ray.intersectObjects(guys.map(g => g.skin), false)[0];
+    if (!h) return 0;
+    if (deskStab) endDeskStab();
+    const g = h.object.userData.guy, dir = ray.ray.direction.clone();
+    const edge = new THREE.Vector3(0, -1, 0).addScaledVector(dir, dir.y).normalize();
+    const pin = g.stab(h.point, dir, { vert: h.face.a, edge, power: 1, force: 0 });
+    // show the knife in him: tip ~9 cm in, edge down
+    const k = vr.knife, q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(edge.clone(), edge.clone().cross(dir).normalize(), dir.clone().negate()));
+    k.g.quaternion.copy(q); k.g.updateMatrixWorld(true);
+    const tipL = k.tip.position.clone();
+    k.g.position.copy(h.point).addScaledVector(dir, .09).sub(tipL.applyQuaternion(q));
+    k.g.visible = true; k.g.updateMatrixWorld(true);
+    const b = pin.b, bm = new THREE.Matrix4().compose(new THREE.Vector3(b.position.x, b.position.y, b.position.z), new THREE.Quaternion(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w), new THREE.Vector3(1, 1, 1));
+    k.stuckIn = { b, rel: bm.invert().multiply(k.g.matrixWorld) }; k.bloody = 1;
+    deskStab = { g, pin, t: 1.3 };
+    return 1;
+  }
+  function endDeskStab() {
+    const d = deskStab; deskStab = null; if (!d) return;
+    if (d.g.PINS.includes(d.pin)) d.g.unstab(d.pin, null);
+    vr.knife.stuckIn = null; if (!vr.presenting) vr.knife.g.visible = false; else vr.knife.home && 0;
+  }
   function swipe(pts) {
     if (pts.length < 2) return 0;
     { // a closed loop on a body: a hole through him
@@ -379,6 +406,7 @@
       R.push(b);
     }
     const total = R.reduce((s, p, i) => i ? s + Math.hypot(p[0] - R[i - 1][0], p[1] - R[i - 1][1]) : 0, 0);
+    if (total < 12) return stabAt(pts[pts.length - 1][0], pts[pts.length - 1][1]);   // a tap with the blade: a stab
     if (total < 30) return 0;
     const secs = Math.max(.03, (pts[pts.length - 1][2] - pts[0][2]) / 1000), speed = Math.min(2.5, total / innerHeight / secs);
     const skins = guys.map(g => g.skin);
@@ -584,6 +612,11 @@
   const hpEl = $('hp'), stEl = $('state');
   let lastLabel = '';
   function frame(dt) {
+    if (deskStab && !vr.presenting) {
+      const k = vr.knife, b = k.stuckIn && k.stuckIn.b;
+      if (b) { const m = new THREE.Matrix4().compose(new THREE.Vector3(b.position.x, b.position.y, b.position.z), new THREE.Quaternion(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w), new THREE.Vector3(1, 1, 1)).multiply(k.stuckIn.rel); m.decompose(k.g.position, k.g.quaternion, new THREE.Vector3()); }
+      if ((deskStab.t -= dt) <= 0) endDeskStab();
+    }
     slicerFrame.n++;
     const t0 = performance.now();
     timeScale += ((slow ? .2 : 1) - timeScale) * Math.min(1, dt * 6);
@@ -613,21 +646,26 @@
     frameMs = frameMs * .9 + (performance.now() - t0) * .1;
   }
   window.__malform = {
-    ready: false, MAP, farm, renderer, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, gashWorld, shootRay, gore, scene,
+    ready: false, MAP, farm, renderer, sfx, blood, camera, act, setTool, PH, CFG, spawn, swipe, punchHole, gashWorld, shootRay, gore, scene,
     get vr() { return vr; },
     get sel() { return sel; }, set sel(g) { sel = g; },
     advance(seconds) { for (let t = 0; t < seconds - 1e-9; t += 1 / 60) frame(1 / 60); },
     frame(dt) { frame(Math.min(.033, dt)); },
-    render() { renderer.render(scene, camera); drawDebug(); },
+    render() { outliner.update(); renderer.render(scene, camera); drawDebug(); },
+    outliner: null,
     view(y, p, d, f) { yaw = y; pitch = p; dist = d; if (f) { focus.copy(f); follow = false; }
       camera.position.set(focus.x + Math.sin(yaw) * Math.cos(pitch) * dist, focus.y + Math.sin(pitch) * dist, focus.z + Math.cos(yaw) * Math.cos(pitch) * dist); camera.lookAt(focus); camera.updateMatrixWorld(); },
     debug(on) { dbgOn = on; $('dbgOn').checked = on; },
   };
+  // a thin black outline round every model
+  const outliner = makeOutliner(renderer, scene, { px: Math.max(1, Math.min(2, devicePixelRatio)) * 1.9 });
+  window.__malform.outliner = outliner;
   let last = performance.now();
   if (!TEST) renderer.setAnimationLoop(now => {
     const dt = Math.min(.033, (now - last) / 1000); last = now;
     fps = fps * .95 + (1 / Math.max(dt, 1e-3)) * .05;
     frame(dt);
+    outliner.update();
     renderer.render(scene, camera);
     if (!vr.presenting) drawDebug();
   });

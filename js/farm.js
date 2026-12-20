@@ -220,6 +220,37 @@ function buildFarm(scene, PH, renderer) {
     const m4 = beam(a.clone().setY(a.y - .03), b.clone().setY(b.y - .03), width, .06, MAT.steel, 'concrete');
     return m4;
   }
+  /* a spiral stair that winds once round the outside of a silo, just clear of its catwalk, from the yard up to a
+     short level landing beside the catwalk. Treads are wedges on a steel stringer, rails on both sides,
+     posts down to the ground; for the ragdolls it is a chain of short sloped planks. */
+  function spiralStairs(cx, cz, r0, r1, H, a0, a1) {
+    const land = .3, aTop = a1 - land, rm = (r0 + r1) / 2, steps = Math.round(H / .19);
+    const at = (a, r, y) => new V3(cx + Math.cos(a) * r, y, cz - Math.sin(a) * r);
+    const yAt = a => a >= aTop ? H : H * (a - a0) / (aTop - a0);
+    for (let i = 0; i < steps; i++) {   // treads (wedges as tapered boxes)
+      const a = a0 + (aTop - a0) * (i + .5) / steps, da = (aTop - a0) / steps, y = H * (i + 1) / steps;
+      const w = rm * da + .05, g = new THREE.BoxGeometry(r1 - r0, .05, w);
+      put(g, MAT.grate, mtx(cx + Math.cos(a) * rm, y - .025, cz - Math.sin(a) * rm, 0, a, 0));
+    }
+    { const g = new THREE.BoxGeometry(r1 - r0, .05, rm * land); const a = (aTop + a1) / 2; put(g, MAT.grate, mtx(cx + Math.cos(a) * rm, H - .025, cz - Math.sin(a) * rm, 0, a, 0)); }
+    const N = 40;
+    for (let i = 0; i < N; i++) {
+      const aa = a0 + (a1 - a0) * i / N, ab = a0 + (a1 - a0) * (i + 1) / N, ya = yAt(aa), yb = yAt(ab);
+      // walking surface
+      const p = at(aa, rm, ya - .04), q = at(ab, rm, yb - .04), d = q.clone().sub(p);
+      const yaw = Math.atan2(d.x, d.z), pitch = -Math.asin(d.y / d.length());
+      PH.solidM(r1 - r0, .06, d.length() + .06, new M4().compose(p.clone().add(q).multiplyScalar(.5), new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ')), new V3(1, 1, 1)), 'concrete');
+      // stringers, rails (the inner one stops at the landing, where it opens onto the catwalk)
+      for (const [r, inner] of [[r0 + .02, 1], [r1 - .02, 0]]) {
+        beam(at(aa, r, ya - .12), at(ab, r, yb - .12), .05, .18, MAT.steel);
+        if (inner && aa >= aTop - .02) continue;
+        for (const y of [1.0, .5]) beam(at(aa, r, ya + y), at(ab, r, yb + y), .04, .04, MAT.steel, y === 1 ? 'concrete' : false);
+        if (i % 2 === 0) put(new THREE.BoxGeometry(.04, 1, .04), MAT.steel, mtx(...at(aa, r, ya + .5).toArray()));
+        if (i % 4 === 0 && !inner) { put(new THREE.SphereGeometry(.028, 6, 4), MAT.lamp, mtx(...at(aa, r, ya + 1.05).toArray()), { noShadow: true }); }
+      }
+      if (i % 4 === 2 && ya > .4) { const b = at(aa, r1 - .1, 0); put(new THREE.BoxGeometry(.07, ya - .1, .07), MAT.steel, mtx(b.x, (ya - .1) / 2, b.z)); }   // support posts
+    }
+  }
   function bridge(a, b, width) {
     const d = b.clone().sub(a), L = d.length(), yaw = Math.atan2(d.x, d.z), side = new V3(Math.cos(yaw), 0, -Math.sin(yaw));
     beam(a, b, width, .06, MAT.grate, 'concrete', .3);
@@ -240,13 +271,14 @@ function buildFarm(scene, PH, renderer) {
   }
 
   // Silo A: 2.6 m radius, 9.5 m tall, catwalk at 5 m; Silo B: 3 m radius, 13 m tall, catwalk at 8 m
-  const A = { x: -6.5, z: -6.5, r: 2.6 }, B = { x: -6.5, z: -24, r: 3.0 };
-  silo(A.x, A.z, A.r, 9.5, 4.2, 5, 1.3, [[Math.PI, .17], [Math.PI / 2, .16]]);
-  silo(B.x, B.z, B.r, 13, 5.6, 8, 1.3, [[-Math.PI / 2, .15]]);
+  // the two silos stand in a row right beside the barn
+  const A = { x: -6.75, z: -7.6, r: 2.6 }, B = { x: -6.75, z: -20.6, r: 3.0 };
+  silo(A.x, A.z, A.r, 9.5, 4.2, 5, 1.3, [[-Math.PI / 2 - .13, .2], [Math.PI / 2, .16]]);
+  silo(B.x, B.z, B.r, 13, 5.6, 7.5, 1.3, [[-Math.PI / 2, .15]]);
   // stair up to silo A's ring, along its west side
-  stairs(new V3(A.x - A.r - .75, 0, A.z + 6.2), new V3(A.x - A.r - .75, 5, A.z + .1), 1.05, MAT.grate, true);
+  spiralStairs(A.x, A.z, A.r + 1.35, A.r + 2.35, 5, -Math.PI / 2 - Math.PI * 2, -Math.PI / 2);
   // bridge from ring A (north edge) up to ring B (south edge)
-  bridge(new V3(A.x, 5, A.z - A.r - 1.25), new V3(B.x, 8, B.z + B.r + 1.25), 1.15);
+  bridge(new V3(A.x, 5, A.z - A.r - 1.25), new V3(B.x, 7.5, B.z + B.r + 1.25), 1.15);
 
   /* ---------- the barn: concrete, flat roof, windows onto the alley ---------- */
   {
