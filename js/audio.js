@@ -8,7 +8,16 @@ function makeAudio(opt) {
   let ctx = null, out = null, noise = null, verb = null, wetG = null, muted = false, bank = null;
   const BUF = {}, last = {}, voices = {};
   const rnd = (a, b) => a + Math.random() * (b - a);
-  const surface = opt.outdoor ? 'Sand' : 'Stone';
+  let surface = opt.outdoor ? 'Sand' : 'Stone';
+  // a new map: outdoors the floor is sand and there's hardly any reverb, indoors stone and a short room
+  function setOutdoor(o) {
+    o = !!o; if (o === !!opt.outdoor && verb) return;
+    opt.outdoor = o; surface = o ? 'Sand' : 'Stone';
+    if (!ctx) return;
+    const L = ctx.sampleRate * (o ? .6 : 1.1) | 0, ir = ctx.createBuffer(2, L, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) { const x = ir.getChannelData(c); for (let i = 0; i < L; i++) x[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / L, o ? 5 : 3.2) * .5; }
+    verb.buffer = ir; wetG.gain.value = o ? .1 : .26;
+  }
   function init() {
     if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -74,7 +83,7 @@ function makeAudio(opt) {
   let lastVoice = 0;
   const voiceFree = () => { const t = ctx.currentTime; if (t - lastVoice < .45) return false; lastVoice = t; return true; };
   const A = {
-    init,
+    init, setOutdoor,
     toggle() { muted = !muted; return muted; },
     get muted() { return muted; },
     get loaded() { return Object.keys(BUF).length; },

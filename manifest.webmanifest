@@ -1,0 +1,16 @@
+{
+  "name": "MALFORM",
+  "short_name": "MALFORM",
+  "description": "A physics ragdoll sandbox: procedural active ragdolls you can shoot, stab, cut anywhere and stake to walls, in VR.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#17181b",
+  "theme_color": "#17181b",
+  "icons": [
+    { "src": "icons/icon-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any" },
+    { "src": "icons/icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any" },
+    { "src": "icons/icon-512-maskable.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" }
+  ]
+}

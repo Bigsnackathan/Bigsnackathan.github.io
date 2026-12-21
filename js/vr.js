@@ -445,8 +445,10 @@ function makeVR(o) {
   const ctrls = [0, 1].map(i => {
     const grip = renderer.xr.getControllerGrip(i), c = { grip, side: null, gp: null, state: newState(), prev: {} };
     rig.add(grip);
-    grip.addEventListener('connected', e => { c.side = e.data.handedness; c.gp = e.data.gamepad; });
-    grip.addEventListener('disconnected', () => { c.side = null; c.gp = null; });
+    c.on = e => { c.side = e.data.handedness; c.gp = e.data.gamepad; };
+    c.off = () => { c.side = null; c.gp = null; };
+    grip.addEventListener('connected', c.on);
+    grip.addEventListener('disconnected', c.off);
     return c;
   });
   // hand 0 = left, 1 = right
@@ -473,23 +475,45 @@ function makeVR(o) {
   /* ---------- session ---------- */
   let saved = null;
   if (navigator.xr && navigator.xr.isSessionSupported) navigator.xr.isSessionSupported('immersive-vr').then(ok => { if (ok) btn.hidden = false; }).catch(() => {});
-  // just switched maps from the VR menu: go straight back in if the browser allows it, otherwise make the button obvious
-  try {
-    if (sessionStorage.getItem('malform.resumeVR')) {
-      sessionStorage.removeItem('malform.resumeVR');
-      btn.classList.add('pulse'); btn.textContent = 'ENTER VR';
-      if (navigator.xr && navigator.xr.addEventListener) navigator.xr.addEventListener('sessiongranted', () => btn.onclick());
-    }
-  } catch (e) {}
-  btn.onclick = async () => {
-    if (R.presenting) { renderer.xr.getSession() && renderer.xr.getSession().end(); return; }
+  // the installed Quest app (a Trusted Web Activity): VR only. It goes straight into VR on launch and closes when VR ends
+  const APP = /[?&]app=quest\b/.test(location.search) || document.referrer.startsWith('android-app://') || window.getDigitalGoodsService !== undefined;
+  R.app = APP;
+  let session = null, entering = false;
+  const onEnd = () => { session = null; stop(); if (APP) { try { window.close(); } catch (e) {} } };
+  async function enter() {
+    if (R.presenting || entering || !navigator.xr) return;
+    entering = true;
     try {
       const s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
       renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType('local-floor');
       renderer.xr.setFramebufferScaleFactor(.85);   // standalone headsets: a little under native resolution
       await renderer.xr.setSession(s);
-      start(); s.addEventListener('end', stop);
-    } catch (e) { btn.textContent = 'VR FAILED: ' + e.message; }
+      session = s; start(); s.addEventListener('end', onEnd);
+    } catch (e) { btn.textContent = APP ? 'TAP TO ENTER VR' : 'VR FAILED: ' + e.message; btn.hidden = false; btn.classList.add('pulse'); }
+    entering = false;
+  }
+  btn.onclick = () => { if (R.presenting) { session && session.end(); return; } enter(); };
+  // a map switch inside VR: the new map takes over the running session instead of starting one
+  const live = renderer.xr.isPresenting && renderer.xr.getSession();
+  if (live) {
+    session = live;
+    [...live.inputSources].forEach((src, i) => { if (ctrls[i]) { ctrls[i].side = src.handedness; ctrls[i].gp = src.gamepad; } });
+    start(); live.addEventListener('end', onEnd);
+  } else if (APP && !window.__malformLaunched) {
+    window.__malformLaunched = true;
+    // the app icon tap is the user activation; the Quest Browser also grants the session itself (sessiongranted)
+    const granted = () => enter();
+    if (navigator.xr && navigator.xr.addEventListener) navigator.xr.addEventListener('sessiongranted', granted, { once: true });
+    if (navigator.xr && navigator.xr.isSessionSupported) navigator.xr.isSessionSupported('immersive-vr').then(ok => { if (ok) enter(); }).catch(() => {});
+  }
+  // this map is being torn down (another one is taking over): let go of the controllers and the session, put the
+  // shared settings back the way they were before VR so the next map can take them over cleanly
+  R.dispose = () => {
+    for (const c of ctrls) { c.grip.removeEventListener('connected', c.on); c.grip.removeEventListener('disconnected', c.off); rig.remove(c.grip); }
+    if (session) session.removeEventListener('end', onEnd);
+    if (R.presenting && saved && saved.cfg) Object.assign(CFG, saved.cfg);
+    renderer.shadowMap.autoUpdate = true;
+    if (R.menu && R.menu.panel) R.menu.panel.visible = false;
   };
   function start() {
     sfx.init();

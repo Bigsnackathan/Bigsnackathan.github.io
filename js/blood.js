@@ -8,7 +8,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY, opt) {
   const V3 = THREE.Vector3, rnd = (a, b) => a + Math.random() * (b - a), clamp = THREE.MathUtils.clamp;
   const WALL_H = 4;
 
-  let ENV = null;
+  let ENV = null, envRT = null;
   {
     const c = document.createElement('canvas'); c.width = 512; c.height = 256;
     const g = c.getContext('2d');
@@ -18,7 +18,7 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY, opt) {
     g.fillStyle = '#fff';
     for (let i = 0; i < 9; i++) { const x = i * 57 + 10; g.fillRect(x, 18, 30, 7); g.fillRect(x + 12, 46, 22, 5); }
     const tex = new THREE.CanvasTexture(c); tex.mapping = THREE.EquirectangularReflectionMapping; tex.encoding = THREE.sRGBEncoding;
-    const pm = new THREE.PMREMGenerator(renderer); ENV = pm.fromEquirectangular(tex).texture; pm.dispose(); tex.dispose();
+    const pm = new THREE.PMREMGenerator(renderer); envRT = pm.fromEquirectangular(tex); ENV = envRT.texture; pm.dispose(); tex.dispose();
   }
   const wetMat = o => new THREE.MeshStandardMaterial(Object.assign({ roughness: .12, metalness: 0, envMap: ENV, envMapIntensity: .9 }, o));
 
@@ -266,5 +266,6 @@ function makeBlood(renderer, scene, ROOM, sfx, groundY, opt) {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, H - y1, gl.RGBA, gl.UNSIGNED_BYTE, img);
     if (s.tex.generateMipmaps) gl.generateMipmap(gl.TEXTURE_2D);
   }
+  R.dispose = () => { if (envRT) envRT.dispose(); };
   return Object.assign(R, { emit, mist, poolGrow, burst, pool, update, clear, wetMat, PT, BEADS, RUNS, ENV, BI, INST });
 }

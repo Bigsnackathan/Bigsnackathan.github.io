@@ -1,10 +1,7 @@
+/* The page: one renderer, one sound engine and one mic for its whole life. Each map is a "boot" built around them, and
+   switching maps tears the current one down and boots the other in place: no page reload, so a VR session carries on
+   straight into the new map (that matters most in the installed Quest app, where there is no browser to fall back to). */
 (() => {
-  const TEST = location.search.includes('test');
-  // which map: ?map=farm|room, else the last one picked
-  let MAP = new URLSearchParams(location.search).get('map');
-  try { if (!MAP) MAP = localStorage.getItem('malform.map'); } catch (e) {}
-  if (MAP !== 'farm') MAP = 'room';
-  const FARM = MAP === 'farm', ROOM = FARM ? 22 : 3.6;
   const $ = id => document.getElementById(id);
   let renderer;
   try { renderer = new THREE.WebGLRenderer({ antialias: true }); }
@@ -16,6 +13,30 @@
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   document.body.prepend(renderer.domElement);
+  // which map: ?map=farm|room, else the last one picked
+  let MAP = new URLSearchParams(location.search).get('map');
+  try { if (!MAP) MAP = localStorage.getItem('malform.map'); } catch (e) {}
+  if (MAP !== 'farm') MAP = 'room';
+  const S = { renderer, sfx: null, mic: null, DEF: null, cur: null, first: true };
+  S.switchMap = id => {
+    if (id !== 'farm') id = 'room';
+    try { localStorage.setItem('malform.map', id); } catch (e) {}
+    try { const u = new URL(location.href); u.searchParams.set('map', id); history.replaceState(null, '', u); } catch (e) {}
+    if (S.cur) S.cur.teardown();
+    S.first = false;
+    S.cur = bootMalform(id, S);
+  };
+  S.cur = bootMalform(MAP, S);
+})();
+
+function bootMalform(MAP, S) {
+  const TEST = location.search.includes('test');
+  const FARM = MAP === 'farm', ROOM = FARM ? 22 : 3.6;
+  const $ = id => document.getElementById(id);
+  const renderer = S.renderer;
+  // everything this boot listens to is dropped in one go when it's torn down
+  const life = new AbortController(), SIG = { signal: life.signal };
+  const on = (t, ev, fn, o) => t.addEventListener(ev, fn, Object.assign({}, o, SIG));
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x232427);
@@ -60,7 +81,7 @@
   }
   }
 
-  const sfx = makeAudio({ outdoor: FARM, v: '0.14.0' });
+  const sfx = S.sfx || (S.sfx = makeAudio({ outdoor: FARM, v: '0.15.0' })); sfx.setOutdoor(FARM);
   const PH = makePhysics(scene, ROOM, MAP);
   const farm = FARM ? buildFarm(scene, PH, renderer) : null;
   if (FARM) {
@@ -188,7 +209,7 @@
   }
 
   /* ---------- loading + title ---------- */
-  const bar = $('loadbar'), title = $('title');
+  const bar = $('loadbar') || { style: {} }, title = $('title');   // (the title screen is gone after the first map)
   let loaded = false;
   new THREE.GLTFLoader().load('assets/guy.glb?v=0.3.1', gltf => {
     gltfScene = gltf.scene;
@@ -196,14 +217,14 @@
     gore.warm(renderer, camera);   // also compiles the cut-face material on every body
     loaded = true;
     bar.style.width = '100%';
-    $('start').textContent = matchMedia('(pointer: coarse)').matches ? 'TAP TO START' : 'CLICK TO START';
-    title.classList.add('ready');
+    if ($('start')) $('start').textContent = matchMedia('(pointer: coarse)').matches ? 'TAP TO START' : 'CLICK TO START';
+    if (title) title.classList.add('ready');
     window.__malform.ready = true;
-    if (TEST) title.remove();
+    if (TEST && title) title.remove();
   }, x => { if (x.total) bar.style.width = (x.loaded / x.total * 92).toFixed(0) + '%'; },
-  e => { $('start').textContent = location.protocol === 'file:' ? 'Run this through GitHub Pages or a local server (see README).' : 'Could not load the model: ' + e.message; });
-  if (matchMedia('(pointer: coarse)').matches) document.querySelector('.keys').textContent = 'drag to look · pinch to zoom · tap them';
-  title.addEventListener('pointerdown', () => { if (!loaded) return; sfx.init(); title.classList.add('gone'); setTimeout(() => title.remove(), 600); });
+  e => { if ($('start')) $('start').textContent = location.protocol === 'file:' ? 'Run this through GitHub Pages or a local server (see README).' : 'Could not load the model: ' + e.message; });
+  if (matchMedia('(pointer: coarse)').matches && document.querySelector('.keys')) document.querySelector('.keys').textContent = 'drag to look · pinch to zoom · tap them';
+  if (title) title.addEventListener('pointerdown', () => { if (!loaded) return; sfx.init(); title.classList.add('gone'); setTimeout(() => title.remove(), 600); }, SIG);
 
   /* ---------- camera ---------- */
   let yaw = .3, pitch = .28, dist = innerWidth < innerHeight ? 5.2 : 4.2;
@@ -224,7 +245,7 @@
     skins.forEach((s, i) => s.visible = vis[i]);
     return h;
   }
-  el.addEventListener('pointerdown', e => {
+  on(el, 'pointerdown', e => {
     sfx.init();
     el.setPointerCapture(e.pointerId);
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -241,7 +262,7 @@
       }
     } else { multi = true; pinch = 0; if (dragging) { dragging.release(); dragging = null; } }
   });
-  el.addEventListener('pointermove', e => {
+  on(el, 'pointermove', e => {
     const p = ptrs.get(e.pointerId); if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     p.x = e.clientX; p.y = e.clientY;
@@ -266,9 +287,9 @@
     if (dragging) { dragging.release(); dragging = null; return; }
     if (e.type === 'pointerup' && !ptrs.size && !multi && moved <= 7) act(e.clientX, e.clientY);
   };
-  el.addEventListener('pointerup', up);
-  el.addEventListener('pointercancel', up);
-  el.addEventListener('wheel', e => { dist = THREE.MathUtils.clamp(dist * Math.exp(e.deltaY * .001), 1.3, FARM ? 16 : 9); e.preventDefault(); }, { passive: false });
+  on(el, 'pointerup', up);
+  on(el, 'pointercancel', up);
+  on(el, 'wheel', e => { dist = THREE.MathUtils.clamp(dist * Math.exp(e.deltaY * .001), 1.3, FARM ? 16 : 9); e.preventDefault(); }, { passive: false });
 
   function marker(x, y, cls) {
     const m = document.createElement('div'); m.className = 'hm ' + cls; m.style.left = x + 'px'; m.style.top = y + 'px';
@@ -525,28 +546,28 @@
   const mute = () => { sfx.init(); $('mute').classList.toggle('on', sfx.toggle()); };
   const togglePanel = () => { $('panel').classList.toggle('open'); $('tune').classList.toggle('on', $('panel').classList.contains('open')); };
   $('reset').onclick = reset; $('slow').onclick = toggleSlow; $('xray').onclick = nextLayer; $('mute').onclick = mute; $('tune').onclick = togglePanel;
+  $('slow').classList.remove('on'); $('mute').classList.toggle('on', sfx.muted);   // a fresh map starts at normal speed
   // maps: switching rebuilds the world, so it reloads with the other map
   // the mic: your voice reaches the dummies near you (loudness only)
-  const mic = makeMic(), micBtn = $('mic');
+  const firstMic = !S.mic, mic = S.mic || (S.mic = makeMic()), micBtn = $('mic');
   const micShow = () => { micBtn.textContent = mic.on ? 'MIC ON' : mic.error ? 'MIC BLOCKED' : 'MIC OFF'; micBtn.classList.toggle('live', mic.on); };
   micBtn.onclick = async () => { if (mic.on) mic.stop(); else await mic.start(); micShow(); };
-  mic.resume().then(() => setTimeout(micShow, 300));
+  if (firstMic) mic.resume().then(() => setTimeout(micShow, 300)); else micShow();
   let heardT = 0;
   function listen(dt) {
     const l = mic.update(dt); heardT -= dt;
     if (l > .18 && heardT <= 0) { heardT = .45; for (const g of guys) g.hear(l); }
   }
   $('map').textContent = FARM ? 'MAP: FARM' : 'MAP: ROOM';
-  $('map').onclick = () => { const next = FARM ? 'room' : 'farm'; try { localStorage.setItem('malform.map', next); } catch (e) {}
-    const u = new URL(location.href); u.searchParams.set('map', next); location.href = u; };
-  addEventListener('keydown', e => {
+  $('map').onclick = () => S.switchMap(FARM ? 'room' : 'farm');
+  on(window, 'keydown', e => {
     if (e.repeat || e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
     if (k === 'r') reset(); else if (k === 't') toggleSlow(); else if (k === 'x') nextLayer(); else if (k === 'm') mute();
     else if (k === '1') setTool('shoot'); else if (k === '2') setTool('punch'); else if (k === '3') setTool('slice'); else if (k === '4') setTool('drag'); else if (k === '5') setTool('stake'); else if (k === '6') { if (tool === 'spawn') nextSpawn(); setTool('spawn'); }
     else if (k === '`' || k === 'f') togglePanel(); else if (k === 'g') { dbgOn = !dbgOn; $('dbgOn').checked = dbgOn; }
   });
-  addEventListener('resize', () => {
+  on(window, 'resize', () => {
     camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); sizeDbg();
   });
   setTool('shoot');
@@ -588,14 +609,8 @@
   vr.sandbox = sandbox; vr.stakes = stakes;
   // the VR menu (left controller's menu button)
   const menu = makeMenu({
-    R: vr, camera, scene, sfx, version: '0.14', map: MAP, player, mic,
-    switchMap: id => {
-      try { localStorage.setItem('malform.map', id); sessionStorage.setItem('malform.resumeVR', '1'); } catch (e) {}
-      const u = new URL(location.href); u.searchParams.set('map', id);
-      const go = () => location.replace(u.toString());
-      const s = renderer.xr.getSession && renderer.xr.getSession();
-      if (s) s.end().then(go, go); else go();
-    },
+    R: vr, camera, scene, sfx, version: '0.15', map: MAP, player, mic,
+    switchMap: id => setTimeout(() => S.switchMap(id), 0),   // after this frame's menu work is done
     isSlow: () => slow, toggleSlow: () => toggleSlow(),
     isMuted: () => $('mute').classList.contains('on'), toggleMute: () => mute(),
     toggleMic: async () => { if (mic.on) mic.stop(); else await mic.start(); micShow(); menu.draw(); },
@@ -614,8 +629,8 @@
     ['linDamp', 'Linear damping', 0, .5, .01], ['hz', 'Physics Hz', 50, 144, 1], ['substeps', 'Max substeps', 1, 8, 1],
     ['iterations', 'Solver iterations', 4, 30, 1], ['quality', 'Sim quality', 0, 1, .05], ['count', 'Characters', 1, 5, 1],
   ];
-  const DEF = Object.assign({}, CFG);
-  const form = $('sliders');
+  const DEF = S.DEF || (S.DEF = Object.assign({}, CFG));
+  const form = $('sliders'); form.innerHTML = '';
   for (const [k, label, lo, hi, st] of SL) {
     const row = document.createElement('label');
     row.innerHTML = `<span>${label}</span><input type="range" min="${lo}" max="${hi}" step="${st}" value="${CFG[k]}"><b>${CFG[k]}</b>`;
@@ -771,6 +786,33 @@
   // a thin black outline round every model
   const outliner = makeOutliner(renderer, scene, { px: Math.max(1, Math.min(2, devicePixelRatio)) * 1.9 });
   window.__malform.outliner = outliner;
+  // this map's end: everything it built and listened to goes, the renderer, sound, mic and any VR session stay
+  function teardown() {
+    life.abort();
+    renderer.setAnimationLoop(null);
+    vr.dispose();
+    for (const g of guys) { try { g.dispose(); } catch (e) {} }
+    for (const b of PH.world.bodies.slice()) PH.world.removeBody(b);
+    for (const c of PH.world.constraints.slice()) PH.world.removeConstraint(c);
+    const seen = new Set(), drop = x => { if (x && !seen.has(x) && x.dispose) { seen.add(x); x.dispose(); } };
+    scene.traverse(o => {
+      if (o.isSkinnedMesh && o.skeleton) drop(o.skeleton);   // its bone texture
+      drop(o.geometry);
+      for (const m of [].concat(o.material || [])) {
+        drop(m); for (const k in m) if (m[k] && m[k].isTexture) drop(m[k]);
+        const U = Object.assign({}, m.uniforms, m.userData && m.userData.shader && m.userData.shader.uniforms);
+        for (const k in U) { const v = U[k] && U[k].value; for (const t of [].concat(v || [])) if (t && t.isTexture) drop(t); }
+      }
+    });
+    if (scene.background && scene.background.isTexture) drop(scene.background);
+    scene.traverse(o => { if (o.isLight && o.shadow && o.shadow.map) { o.shadow.map.dispose(); o.shadow.map = null; } });
+    if (scene.environment) drop(scene.environment);
+    for (const k in CAPS) { drop(CAPS[k].map); drop(CAPS[k]); }   // the cut-face materials live off-scene until something is cut
+    drop(blood.ENV);
+    if (blood.dispose) blood.dispose();
+    renderer.renderLists.dispose();
+    window.__malform = null;
+  }
   let last = performance.now();
   if (!TEST) renderer.setAnimationLoop(now => {
     const dt = Math.min(.033, (now - last) / 1000); last = now;
@@ -780,4 +822,5 @@
     renderer.render(scene, camera);
     if (!vr.presenting) drawDebug();
   });
-})();
+  return { teardown, MAP };
+}

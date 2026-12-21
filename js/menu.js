@@ -52,7 +52,7 @@ function makeMenu(o) {
     c.fillStyle = C.line; c.fillRect(268, 112, 2, H - 136);
     const X = 290;
     if (M.tab === 'maps') {
-      text('MAPS', X, 146, 30, C.text, 'left', 700); text('Loading a map restarts the scene; press ENTER VR once more.', X, 178, 18, C.dim);
+      text('MAPS', X, 146, 30, C.text, 'left', 700); text('The new map loads around you; you stay in VR.', X, 178, 18, C.dim);
       MAPS.forEach((m, i) => {
         const y = 200 + i * 205, cur = o.map === m.id, pend = confirm === m.id;
         rr(X, y, 700, 185, 14); c.fillStyle = cur ? '#24201f' : '#1f1f23'; c.fill(); c.strokeStyle = cur ? C.red : C.line; c.lineWidth = 3; c.stroke();
