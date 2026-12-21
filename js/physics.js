@@ -20,7 +20,7 @@ const CFG = {
 };
 
 function makePhysics(scene, ROOM, map) {
-  const FARM = map !== 'room';   // outdoor maps have no room props
+  const FARM = map === 'farm';
   const world = new CANNON.World();
   world.gravity.set(0, -9.82, 0);
   world.broadphase = new CANNON.SAPBroadphase(world);

@@ -19,7 +19,6 @@ function makeMenu(o) {
   const MAPS = [
     { id: 'room', name: 'TEST ROOM', desc: ['Concrete room, 7 x 7 m.', 'Crates, a table, bare walls.'] },
     { id: 'farm', name: 'FARMLAND', desc: ['Barn, two silos, spiral stair,', 'hay bales and a trough.'] },
-    { id: 'arena', name: 'THE YARD', desc: ['Walled medieval fighting yard,', 'fenced pit, galleries, banners.'] },
   ];
   const TABS = [['maps', 'MAPS'], ['game', 'GAME'], ['sandbox', 'SANDBOX'], ['player', 'PLAYER'], ['controls', 'CONTROLS']];
   let buttons = [], confirm = null;
@@ -55,12 +54,12 @@ function makeMenu(o) {
     if (M.tab === 'maps') {
       text('MAPS', X, 146, 30, C.text, 'left', 700); text('The new map loads around you; you stay in VR.', X, 178, 18, C.dim);
       MAPS.forEach((m, i) => {
-        const y = 196 + i * 142, cur = o.map === m.id, pend = confirm === m.id;
-        rr(X, y, 700, 130, 14); c.fillStyle = cur ? '#24201f' : '#1f1f23'; c.fill(); c.strokeStyle = cur ? C.red : C.line; c.lineWidth = 3; c.stroke();
-        text(m.name, X + 28, y + 44, 30, C.text, 'left', 700);
-        m.desc.forEach((d, k) => text(d, X + 28, y + 78 + k * 28, 20, C.dim));
-        if (cur) { rr(X + 520, y + 20, 150, 44, 8); c.fillStyle = C.red; c.fill(); text('CURRENT', X + 595, y + 50, 20, '#fff', 'center', 700); }
-        else btn('map_' + m.id, X + 470, y + 62, 200, 54, pend ? 'CONFIRM' : 'LOAD', { outline: pend ? C.red : null, act: () => { if (pend) o.switchMap(m.id); else confirm = m.id; } });
+        const y = 200 + i * 205, cur = o.map === m.id, pend = confirm === m.id;
+        rr(X, y, 700, 185, 14); c.fillStyle = cur ? '#24201f' : '#1f1f23'; c.fill(); c.strokeStyle = cur ? C.red : C.line; c.lineWidth = 3; c.stroke();
+        text(m.name, X + 28, y + 52, 32, C.text, 'left', 700);
+        m.desc.forEach((d, k) => text(d, X + 28, y + 92 + k * 30, 21, C.dim));
+        if (cur) { rr(X + 520, y + 24, 150, 44, 8); c.fillStyle = C.red; c.fill(); text('CURRENT', X + 595, y + 54, 20, '#fff', 'center', 700); }
+        else btn('map_' + m.id, X + 470, y + 112, 200, 56, pend ? 'CONFIRM' : 'LOAD', { outline: pend ? C.red : null, act: () => { if (pend) o.switchMap(m.id); else confirm = m.id; } });
       });
     } else if (M.tab === 'game') {
       text('GAME', X, 146, 30, C.text, 'left', 700);
